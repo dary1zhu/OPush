@@ -12,6 +12,7 @@ pub const MCS_PACKAGE_NAME: &str = "com.coloros.mcs";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Profile {
     Oplus,
+    FindN6,
     Miui14,
     Os4,
 }
@@ -21,11 +22,16 @@ pub enum Profile {
 /// for explicit opt-in.
 pub fn profile() -> Profile {
     let content = fs::read_to_string(CONFIG_PATH).unwrap_or_default();
+    parse_profile(&content)
+}
+
+fn parse_profile(content: &str) -> Profile {
     content
         .lines()
         .find_map(|line| {
             let value = line.trim().strip_prefix("profile=")?.trim();
             Some(match value {
+                "find_n6" => Profile::FindN6,
                 "miui14" => Profile::Miui14,
                 "os4" => Profile::Os4,
                 _ => Profile::Oplus,
@@ -386,51 +392,81 @@ fn merge_section(
     base: &'static [(&'static str, &'static str)],
     global: &'static [(String, String)],
     patch: Option<&'static [(String, String)]>,
+    profile: Profile,
 ) -> &'static [(&'static str, &'static str)] {
     let mut out = base.to_vec();
-    for overrides in [Some(global), patch].into_iter().flatten() {
-        for (k, v) in overrides {
-            if let Some(slot) = out.iter_mut().find(|(ek, _)| *ek == k.as_str()) {
-                slot.1 = v.as_str();
+    fn apply(out: &mut Vec<(&'static str, &'static str)>, overrides: &'static [(String, String)]) {
+        for (key, value) in overrides {
+            if let Some(slot) = out.iter_mut().find(|(name, _)| *name == key.as_str()) {
+                slot.1 = value.as_str();
             } else {
-                out.push((k.as_str(), v.as_str()));
+                out.push((key.as_str(), value.as_str()));
             }
         }
+    }
+    apply(&mut out, global);
+    if profile == Profile::FindN6 {
+        out.retain_mut(|(key, value)| {
+            match *key {
+                "ro.product.brand" | "ro.product.manufacturer" | "BRAND" | "MANUFACTURER" => {
+                    *value = "OPPO"
+                }
+                "ro.product.model" | "ro.product.name" | "MODEL" | "PRODUCT" => *value = "PLP110",
+                "ro.product.device" | "DEVICE" => return *value != "OP60FFL1",
+                "ro.build.display.id" | "ro.build.version.ota" | "DISPLAY" => {
+                    return !value.starts_with("PLK110_")
+                }
+                _ => {}
+            }
+            true
+        });
+    }
+    if let Some(overrides) = patch {
+        apply(&mut out, overrides);
     }
     Box::leak(out.into_boxed_slice())
 }
 
 pub fn get_properties_for_package(pkg: &str) -> SpoofProps<'static> {
+    resolve_properties(pkg, profile(), device_config())
+}
+
+fn resolve_properties(
+    pkg: &str,
+    profile: Profile,
+    config: Option<&'static DeviceConfig>,
+) -> SpoofProps<'static> {
     let base = if PACKAGE_PROPS.iter().any(|p| p.package_name == pkg) {
         framework_defaults()
     } else {
-        profile_defaults(profile())
+        profile_defaults(profile)
     };
-    let Some(config) = device_config() else {
+    if config.is_none() && profile != Profile::FindN6 {
         return base;
-    };
+    }
 
     let patch = config
-        .packages
-        .iter()
-        .find(|(name, _)| name == pkg)
+        .and_then(|config| config.packages.iter().find(|(name, _)| name == pkg))
         .map(|(_, set)| set);
 
     SpoofProps {
         system_properties: merge_section(
             base.system_properties,
-            &config.global.system,
+            config.map_or(&[], |config| config.global.system.as_slice()),
             patch.map(|p| p.system.as_slice()),
+            profile,
         ),
         build_properties: merge_section(
             base.build_properties,
-            &config.global.build,
+            config.map_or(&[], |config| config.global.build.as_slice()),
             patch.map(|p| p.build.as_slice()),
+            profile,
         ),
         build_version_properties: merge_section(
             base.build_version_properties,
-            &config.global.build_version,
+            config.map_or(&[], |config| config.global.build_version.as_slice()),
             patch.map(|p| p.build_version.as_slice()),
+            profile,
         ),
     }
 }
@@ -459,7 +495,7 @@ fn framework_defaults() -> SpoofProps<'static> {
 
 fn profile_defaults(profile: Profile) -> SpoofProps<'static> {
     match profile {
-        Profile::Oplus => return OPLUS_SPOOF_PROPS,
+        Profile::Oplus | Profile::FindN6 => return OPLUS_SPOOF_PROPS,
         Profile::Miui14 => return DEFAULT_SPOOF_PROPS,
         Profile::Os4 => {}
     }
@@ -528,7 +564,7 @@ fn profile_defaults(profile: Profile) -> SpoofProps<'static> {
             set(&mut version, "SDK", "37");
             set(&mut version, "SECURITY_PATCH", "2026-08-01");
         }
-        Profile::Oplus | Profile::Miui14 => unreachable!(),
+        Profile::Oplus | Profile::FindN6 | Profile::Miui14 => unreachable!(),
     }
     SpoofProps {
         system_properties: Box::leak(system.into_boxed_slice()),
@@ -593,6 +629,25 @@ fn is_process_suffix(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{is_managed_package, is_valid_process_name, parse_device_config};
+
+    #[test]
+    fn switches_model_with_installed_defaults_and_keeps_framework_marker() {
+        use super::{parse_profile, resolve_properties, MCS_PACKAGE_NAME};
+        let defaults = include_str!("../../magisk/defaults/device.conf");
+        let config = Box::leak(Box::new(parse_device_config(defaults)));
+        for package in [MCS_PACKAGE_NAME, "com.example.app"] {
+            for source in [None, Some(&*config)] {
+                let props = resolve_properties(package, parse_profile("profile=find_n6"), source);
+                assert!(props.system_properties.contains(&("ro.product.model", "PLP110")));
+                assert!(props.build_properties.contains(&("BRAND", "OPPO")));
+                assert!(props.build_properties.contains(&("MODEL", "PLP110")));
+                assert!(!props.system_properties.iter().any(|(_, value)| value.contains("PLK110")));
+                assert_eq!(props.system_properties.contains(&("opush.zygisk.enabled", "true")), package == MCS_PACKAGE_NAME);
+                let original = resolve_properties(package, parse_profile(""), source);
+                assert!(original.build_properties.contains(&("MODEL", "PLK110")));
+            }
+        }
+    }
 
     fn find<'a>(props: &'a [(String, String)], key: &str) -> Option<&'a str> {
         props

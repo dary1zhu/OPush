@@ -91,6 +91,34 @@ public class ReleaseClientDetailsTest {
         }
     }
 
+    @Test public void deleteMissingClientReturnsToListAndKeepsOtherRecords() throws Exception {
+        var context = RuntimeEnvironment.getApplication();
+        String app = "synthetic.missing";
+        var registration = ClientRegistrationStore.state(context, app, "");
+        registration.edit().putString("result", "APP_REGISTRATION_ACCEPTED")
+                .putString("registration_id", "synthetic-full-registration-id").commit();
+        var other = ClientRegistrationStore.state(context, app, "synthetic.mini");
+        var controller = Robolectric.buildActivity(ReleaseActivity.class);
+        controller.get().getPreferences(0).edit().putInt("release_console_tab", 1).commit();
+        controller.create();
+        try {
+            var root = controller.get().getWindow().getDecorView();
+            description(root, app + "，查看应用详情").performClick();
+            assertNotNull(text(root, "应用详情"));
+            assertNotNull(text(root, "synthetic-full-registration-id"));
+            assertNull(text(root, "暂停推送"));
+            assertNull(text(root, "通知设置"));
+            assertNull(text(root, "注销后重新注册"));
+            text(root, "删除本地记录").performClick();
+            assertFalse(registration.contains("registration_id"));
+            assertNull(text(root, "应用详情"));
+            assertNull(description(root, app + "，查看应用详情"));
+            assertEquals(app, other.getString("client_package", ""));
+        } finally {
+            controller.destroy();
+        }
+    }
+
     @Test public void listShowsInstalledLabelAndPackageAndDetailsContainControlsAndFullId() throws Exception {
         var context = RuntimeEnvironment.getApplication();
         String app = "synthetic.client";
@@ -133,21 +161,26 @@ public class ReleaseClientDetailsTest {
         assertEquals(View.VISIBLE, card.getVisibility());
         card.performClick();
         var pageTitle = (TextView) org.robolectric.util.ReflectionHelpers.getField(activity, "pageTitle");
-        assertEquals("应用", pageTitle.getText().toString());
-        assertNotNull(text(root, id));
+        assertEquals("应用详情", pageTitle.getText().toString());
+        var registration = (TextView) text(root, id);
+        assertTrue(registration.isTextSelectable());
+        assertEquals(View.VISIBLE, registration.getVisibility());
+        text(root, "RegistrationID").performClick();
+        assertEquals(View.GONE, registration.getVisibility());
+        text(root, "RegistrationID").performClick();
+        assertEquals(View.VISIBLE, registration.getVisibility());
         assertNotNull(text(root, "暂停推送"));
         assertNotNull(text(root, "以应用身份推送通知"));
         assertNull(text(root, "已检测到推送接收入口；实际可用性以应用注册和投递结果为准。"));
-        assertNotNull(text(root, "暂停接收通知"));
+        assertNotNull(text(root, "通知设置"));
         assertNotNull(text(root, "失败时由推送服务发送"));
         assertNotNull(text(root, "注销后重新注册"));
-        assertNotNull(text(root, "将设备厂商伪装为 OnePlus"));
+        assertNull(text(root, "删除本地记录"));
+        assertNotNull(text(root, "Zygisk 伪装"));
         assertNotNull(description(root, "测试应用应用图标"));
         assertEquals(activeColor, ((TextView) text(root, "活跃")).getCurrentTextColor());
-        var back = text(root, "返回应用列表");
-        assertTrue(back instanceof android.widget.Button);
-        assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, back.getLayoutParams().width);
-        text(root, "返回应用列表").performClick();
+        description(root, "返回").performClick();
+        pageTitle = org.robolectric.util.ReflectionHelpers.getField(activity, "pageTitle");
         assertEquals("应用", pageTitle.getText().toString());
         assertNull(text(root, id));
         assertNull(text(root, "暂停推送"));

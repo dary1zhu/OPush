@@ -43,7 +43,23 @@ final class ZygiskTargetManager {
     private static final int EXIT_CONFIG_WRITE_FAILED = 46;
     private static final int EXIT_CONFIG_READ_FAILED = 47;
 
-    record Status(boolean available, boolean selected, boolean masterEnabled, String detail) {}
+    enum Model {
+        ONEPLUS("oplus", "一加 15"), FIND_N6("find_n6", "OPPO Find N6（折叠屏）");
+
+        final String profile;
+        final String label;
+
+        Model(String profile, String label) {
+            this.profile = profile;
+            this.label = label;
+        }
+    }
+
+    record Status(boolean available, boolean selected, boolean masterEnabled, String detail, Model model) {
+        Status(boolean available, boolean selected, boolean masterEnabled, String detail) {
+            this(available, selected, masterEnabled, detail, null);
+        }
+    }
     record TargetApp(String packageName, String label, boolean installed) {}
     record LastResult(String code, String detail, long updatedAt) {}
 
@@ -96,7 +112,40 @@ final class ZygiskTargetManager {
             }
         }
         return new Status(true, allow && !deny, master,
-                master ? "" : "模块全局 spoof=off，应用规则暂不会生效");
+                master ? "" : "模块全局 spoof=off，应用规则暂不会生效", parseModel(config));
+    }
+
+    static Model parseModel(String config) {
+        for (String line : config.split("\\R")) {
+            String rule = line.trim();
+            if (rule.startsWith("profile=")) {
+                String profile = rule.substring(8).trim();
+                for (Model model : Model.values()) {
+                    if (model.profile.equals(profile)) return model;
+                }
+                return null;
+            }
+        }
+        return Model.ONEPLUS;
+    }
+
+    static String withModel(String config, Model model) {
+        return "profile=" + model.profile + "\n"
+                + config.replaceAll("(?m)^\\h*profile=[^\\r\\n]*(?:\\R|$)", "");
+    }
+
+    static synchronized Model configureModel(Model requested) throws Failure {
+        String module = shellQuote(MODULE);
+        String check = "module=" + module + "; [ ! -e \"$module/remove\" ] && "
+                + "grep -qx 'opushProfiles=oplus,find_n6' \"$module/module.prop\" || exit "
+                + EXIT_MODULE_MISSING + "; ";
+        RootRunner runner = script -> runRoot(check + script);
+        String config = readRootConfig(runner, true);
+        if (requested == null) return parseModel(config);
+        writeRootConfig(runner, withModel(config, requested));
+        if (parseModel(readRootConfig(runner, false)) != requested)
+            throw new Failure("PROFILE_NOT_PERSISTED", "伪装机型保存失败");
+        return requested;
     }
 
     static String changePackageRule(String original, String pkg, boolean enable) {
@@ -165,7 +214,7 @@ final class ZygiskTargetManager {
         return setPackageEnabled(pkg, enabled, ZygiskTargetManager::runRoot);
     }
 
-    static Status setPackageEnabled(String pkg, boolean enabled, RootRunner runner) throws Exception {
+    static synchronized Status setPackageEnabled(String pkg, boolean enabled, RootRunner runner) throws Exception {
         String original = readRootConfig(runner, true);
         String updated = changePackageRule(original, pkg, enabled);
         if (!updated.equals(original)) writeRootConfig(runner, updated);
@@ -238,7 +287,7 @@ final class ZygiskTargetManager {
         return write(context, raw, ZygiskTargetManager::runRoot);
     }
 
-    static boolean write(Context context, String raw, RootRunner runner) {
+    static synchronized boolean write(Context context, String raw, RootRunner runner) {
         String normalized = String.join("\n", packages(raw));
         if (!normalized.isEmpty()) normalized += "\n";
         boolean written = false;

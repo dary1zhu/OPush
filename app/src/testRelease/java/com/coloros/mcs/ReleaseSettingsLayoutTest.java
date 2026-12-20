@@ -57,17 +57,43 @@ public class ReleaseSettingsLayoutTest {
             assertNotNull(text(root, "通知委托"));
             assertNotNull(text(root, "Root"));
             assertNotNull(text(root, "Zygisk 目标应用"));
+            View model = text(root, "伪装机型");
+            assertNotNull(model);
+            while (!model.isClickable()) model = (View) model.getParent();
+            assertFalse(model.isEnabled());
             assertNull(text(root, "重新配置"));
             activity.onBackPressed();
             settleMotion();
             open(root, "关于");
+            assertNotNull(text(root, "版本"));
             assertNotNull(text(root, "兼容 SDK 版本"));
             assertEquals(android.view.Gravity.CENTER,
                     ((TextView) text(root, "OPush")).getGravity() & android.view.Gravity.CENTER);
             assertNotNull(text(root, BuildConfig.VERSION_NAME));
+            assertNotNull(text(root, "致谢"));
+            assertNotNull(text(root, "Android 通知图标适配计划"));
+            assertNotNull(text(root, "应用图标设计规划"));
+            assertGithubLink(activity, root, "项目主页", "walkonbothsides/OPush");
+            assertGithubLink(activity, root, "NihilityT/MiPushFramework", "NihilityT/MiPushFramework");
+            assertGithubLink(activity, root, "magisk317/MiPushFramework", "magisk317/MiPushFramework");
+            assertGithubLink(activity, root, "HMSPush", "fei-ke/HMSPush");
+            assertGithubLink(activity, root, "Android Notification Icon Project (ANIP)",
+                    "BetterAndroid/android-notification-icon-project");
+            assertGithubLink(activity, root, "toorux", "toorux?tab=repositories");
+            assertGithubLink(activity, root, "Material Components for Android",
+                    "material-components/material-components-android");
+            assertGithubLink(activity, root, "Geist", "vercel/geist-font");
         } finally {
             controller.pause().stop().destroy();
         }
+    }
+
+    private static void assertGithubLink(ReleaseActivity activity, View root, String title, String path) {
+        open(root, title);
+        var intent = org.robolectric.Shadows.shadowOf(activity).getNextStartedActivity();
+        assertNotNull(title, intent);
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.getAction());
+        assertEquals("https://github.com/" + path, intent.getDataString());
     }
 
     @Test public void homeServiceSwitchControlsServiceState() {

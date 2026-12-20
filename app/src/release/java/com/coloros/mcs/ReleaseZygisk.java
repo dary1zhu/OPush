@@ -44,12 +44,13 @@ final class ReleaseZygisk {
                 : !status.masterEnabled() ? status.detail()
                 : "按应用开启 OPlus 属性伪装；重启目标应用进程后生效。";
         boolean checked = status != null && status.selected();
-        card.addView(ui.switchSettingRow("Zygisk 伪装", "将设备厂商伪装为 OnePlus", checked,
+        String description = status == null || status.model() == null ? null : "伪装为 " + status.model().label;
+        card.addView(ui.clientSwitch(R.drawable.ic_client_cube, "Zygisk 伪装", description, checked,
                 status != null && status.available() && !pending,
                 (button, enabled) -> update(activity, pkg, enabled, onStatusChanged)));
         if (pending || status == null || !status.available() || !status.masterEnabled()) {
-            card.addView(ui.gap(6));
             var availabilityText = ui.label(availability);
+            availabilityText.setPaddingRelative(ui.dp(33), 0, 0, ui.dp(12));
             availabilityText.setLineSpacing(0f, .9f);
             card.addView(availabilityText);
         }

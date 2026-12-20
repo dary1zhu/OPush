@@ -374,6 +374,20 @@ class ReleaseUi {
         return value;
     }
 
+    LinearLayout clientSwitch(int icon, String title, String description, boolean checked,
+            boolean enabled, CompoundButton.OnCheckedChangeListener listener) {
+        var row = switchSettingRow(title, description, checked, enabled, listener);
+        var image = new ImageView(context);
+        image.setImageResource(icon);
+        image.setColorFilter(ACCENT);
+        var params = new LinearLayout.LayoutParams(dp(21), dp(21));
+        params.setMarginEnd(dp(12));
+        row.addView(image, 0, params);
+        row.setMinimumHeight(dp(62));
+        row.setPadding(0, dp(8), 0, dp(8));
+        return row;
+    }
+
     LinearLayout switchSettingRow(String title, String description, boolean checked,
             boolean enabled, CompoundButton.OnCheckedChangeListener listener) {
         return switchSettingRow(title, description, checked, enabled, true, listener);

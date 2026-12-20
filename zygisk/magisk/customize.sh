@@ -2,6 +2,9 @@
 # Magisk uses the dedicated installer loaded by update-binary. KernelSU needs an
 # active metamodule before a system replacement can be requested.
 
+[ -r "$MODPATH/check_zygisk.sh" ] || abort "! 缺少 Zygisk 检查脚本"
+. "$MODPATH/check_zygisk.sh"
+
 CONFIG_DIR=/data/adb/opush_zygisk
 CONFIG_FILE=$CONFIG_DIR/app.conf
 DEVICE_CONFIG_FILE=$CONFIG_DIR/device.conf

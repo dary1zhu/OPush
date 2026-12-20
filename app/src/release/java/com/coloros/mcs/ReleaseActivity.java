@@ -58,6 +58,7 @@ public final class ReleaseActivity extends Activity {
     private android.view.ViewGroupOverlay outgoingOverlay;
     private ReleaseDashboardState lastDashboard;
     private String selectedClientScope;
+    private boolean registrationExpanded = true;
     private int appListScroll;
     private ReleaseLogs logs;
     private static final int REQUEST_EXPORT_TEXT = 508;
@@ -226,7 +227,7 @@ public final class ReleaseActivity extends Activity {
         back.setScaleType(ImageView.ScaleType.CENTER);
         back.setContentDescription("返回");
         back.setOnClickListener(view -> {
-            if (!closeLogPage()) closeSettingsPage();
+            if (!closeClientDetails() && !closeLogPage()) closeSettingsPage();
         });
         back.setVisibility(View.GONE);
         header.addView(back, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
@@ -423,12 +424,15 @@ public final class ReleaseActivity extends Activity {
         String[] titles = {"OPush 控制台", "应用", "日志", "设置"};
         boolean settingsTab = selectedTab == TAB_SETTINGS;
         boolean logDetail = selectedTab == TAB_LOGS && logs.page != ReleaseLogs.Page.HOME;
-        boolean subpage = logDetail || settingsTab && settings.page != ReleaseSettings.Page.HOME;
+        boolean clientDetail = selectedTab == TAB_APPS && selectedClientScope != null;
+        boolean subpage = clientDetail || logDetail || settingsTab && settings.page != ReleaseSettings.Page.HOME;
         settingsBack.setVisibility(subpage ? View.VISIBLE : View.GONE);
         connectionLine.setVisibility(subpage ? View.GONE : View.VISIBLE);
         animateChromeVisibility(navigationContainer, !subpage, 14);
-        if (settingsTab) content.setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(subpage ? 20 : 88));
-        String title = logDetail ? (logs.page == ReleaseLogs.Page.RAW ? "原始日志" : "日志记录设置")
+        if (settingsTab || selectedTab == TAB_APPS)
+            content.setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(subpage ? 20 : 88));
+        String title = clientDetail ? "应用详情"
+                : logDetail ? (logs.page == ReleaseLogs.Page.RAW ? "原始日志" : "日志记录设置")
                 : settingsTab ? settings.page.title : titles[selectedTab];
         if (!title.contentEquals(pageTitle.getText())) {
             pageTitle.setText(title);
@@ -600,6 +604,7 @@ public final class ReleaseActivity extends Activity {
         outgoing.animate().cancel();
         boolean animate = ReleaseUi.motionEnabled(this);
         boolean subpage = selectedTab == TAB_SETTINGS && settings.page != ReleaseSettings.Page.HOME
+                || selectedTab == TAB_APPS && selectedClientScope != null
                 || selectedTab == TAB_LOGS && logs.page != ReleaseLogs.Page.HOME;
         boolean slideSettings = subpage || settingsBack.getVisibility() == View.VISIBLE;
         if (slideSettings || tabChange) {
@@ -825,6 +830,7 @@ public final class ReleaseActivity extends Activity {
                 }
             }
             selectedClientScope = null;
+            renderNavigation();
         }
         if (content.getChildCount() == 0) content.addView(appSearchBar(), ui.matchWrap());
         content.addView(ui.gap(12));
@@ -1056,6 +1062,7 @@ public final class ReleaseActivity extends Activity {
                 appsListAnimating = false;
                 appListScroll = scroll.getScrollY();
                 selectedClientScope = client.scopeId();
+                registrationExpanded = true;
                 zygisk.forget(client.app());
                 replacePage(1, 0, false);
             });
@@ -1115,79 +1122,101 @@ public final class ReleaseActivity extends Activity {
     }
 
     private void renderClientDetails(ReleaseDashboardState.Client client) {
-        var back = ui.textButton("返回应用列表");
-        var arrow = getDrawable(R.drawable.ic_arrow_back).mutate();
-        arrow.setTint(ui.ACCENT);
-        back.setCompoundDrawablesRelativeWithIntrinsicBounds(arrow, null, null, null);
-        back.setCompoundDrawablePadding(ui.dp(6));
-        back.setMinWidth(0);
-        back.setMinimumWidth(0);
-        back.setPadding(0, 0, ui.dp(10), 0);
-        back.setOnClickListener(view -> closeClientDetails());
-        content.addView(back, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        content.addView(ui.gap(8));
         var card = ui.card();
+        card.setPadding(ui.dp(17), 0, ui.dp(17), ui.dp(4));
         var identity = ui.horizontal();
-        identity.addView(ui.applicationIcon(client.app(), applicationName(client), 48));
+        identity.setPadding(0, ui.dp(22), 0, ui.dp(22));
+        String name = applicationName(client);
+        identity.addView(ui.applicationIcon(client.app(), name, 54));
         identity.addView(ui.gap(12));
-        identity.addView(ui.rowHeader(applicationName(client), client.app(), clientBadge(client)),
+        identity.addView(ui.rowHeader(name, name.equals(client.app()) ? null : client.app(), clientBadge(client)),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         card.addView(identity);
-        if (client.accepted() && !client.supported()) {
-            card.addView(ui.gap(8));
-            card.addView(ui.muted("保留了历史登记，但当前未检测到推送接收入口；请检查应用是否已卸载或更新。"));
-        }
-        card.addView(ui.gap(18));
-        card.addView(ui.label("RegistrationID"));
-        card.addView(ui.gap(6));
-        var registration = ui.text(client.registrationId() == null || client.registrationId().isEmpty()
-                ? "未登记" : client.registrationId(), 13, ui.INK, ui.mono);
-        registration.setTextIsSelectable(true);
-        card.addView(registration, ui.matchWrap());
-        card.addView(ui.gap(18));
-        card.addView(ui.divider());
-        card.addView(ui.gap(16));
-        card.addView(ui.switchSettingRow("暂停推送",
-                "暂停接收通知",
-                client.paused(), client.accepted(), (button, checked) -> runClientAction(() ->
-                        ReleaseClientControls.setPaused(this, client, checked))));
-        card.addView(ui.gap(16));
-        card.addView(ui.switchSettingRow("以应用身份推送通知",
-                "失败时由推送服务发送",
-                !client.notificationsOff(), client.accepted(), (button, checked) -> runClientAction(() ->
-                        ReleaseClientControls.setNotifications(this, client, checked))));
-        card.addView(ui.gap(16));
-        addZygiskSwitch(card, client);
-        card.addView(ui.gap(18));
-        var actions = ui.horizontal();
-        var settings = ui.button("通知设置", false);
-        settings.setEnabled(client.accepted());
-        settings.setOnClickListener(view -> {
-            try {
-                ReleaseClientControls.openSettings(this, client);
-            } catch (Exception failure) {
-                toast("操作失败：" + failure.getClass().getSimpleName());
+        if (client.supported()) {
+            card.addView(ui.divider());
+            card.addView(ui.clientSwitch(R.drawable.ic_client_pause, "暂停推送", null,
+                    client.paused(), client.accepted(), (button, checked) -> runClientAction(() ->
+                            ReleaseClientControls.setPaused(this, client, checked))));
+            card.addView(ui.divider());
+            card.addView(ui.clientSwitch(R.drawable.ic_client_send, "以应用身份推送通知",
+                    "失败时由推送服务发送", !client.notificationsOff(), client.accepted(),
+                    (button, checked) -> runClientAction(() ->
+                            ReleaseClientControls.setNotifications(this, client, checked))));
+            card.addView(ui.divider());
+            zygisk.addSwitch(card, ui, this, client.app(), this::renderIfClientDetails);
+            var settings = clientAction(card, "通知设置", R.drawable.ic_settings_bell);
+            settings.setEnabled(client.accepted());
+            settings.setAlpha(client.accepted() ? 1f : .45f);
+            settings.setOnClickListener(view -> {
+                try {
+                    ReleaseClientControls.openSettings(this, client);
+                } catch (Exception failure) {
+                    toast("操作失败：" + failure.getClass().getSimpleName());
+                }
+            });
+            if (!client.pushTime().isEmpty()) {
+                card.addView(ui.label("已设置推送时段"));
+                card.addView(ui.gap(12));
             }
-        });
-        actions.addView(settings, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        card.addView(actions);
-        card.addView(ui.gap(10));
-        var reregister = ui.button("注销后重新注册", false);
-        reregister.setEnabled(client.supported());
-        reregister.setContentDescription("请求该应用先注销云端旧登记，再重新注册推送");
-        reregister.setOnClickListener(view -> requestClientReregistration(client));
-        card.addView(reregister, ui.matchWrap());
-        if (!client.pushTime().isEmpty()) {
-            card.addView(ui.gap(12));
-            card.addView(ui.label("已设置推送时段"));
+        } else {
+            card.addView(ui.muted("未检测到推送接收入口，应用可能已卸载或更新。"));
+            card.addView(ui.gap(14));
+        }
+        addRegistrationId(card, client.registrationId());
+        if (client.supported()) {
+            var reregister = clientAction(card, "注销后重新注册", R.drawable.ic_client_refresh);
+            reregister.setOnClickListener(view -> requestClientReregistration(client));
+        } else {
+            var delete = clientAction(card, "删除本地记录", R.drawable.ic_log_trash);
+            delete.setOnClickListener(view -> runClientAction(() -> {
+                ClientRegistrationStore.deleteMissingClient(this, client.app(),
+                        client.mini(), client.registrationId());
+                lastDashboard = null;
+                closeClientDetails();
+            }));
         }
         content.addView(card, ui.matchWrap());
     }
 
-    private void addZygiskSwitch(LinearLayout card, ReleaseDashboardState.Client client) {
-        zygisk.addSwitch(card, ui, this, client.app(), this::renderIfClientDetails);
+    private TextView clientAction(LinearLayout card, String title, int icon) {
+        card.addView(ui.divider());
+        var row = ui.settingTitle(title);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinHeight(ui.dp(56));
+        row.setFocusable(true);
+        row.setCompoundDrawablePadding(ui.dp(12));
+        if (icon != 0) {
+            boolean destructive = icon == R.drawable.ic_log_trash;
+            var leading = getDrawable(icon).mutate();
+            leading.setTint(destructive ? ui.NEGATIVE : ui.ACCENT);
+            var arrow = getDrawable(R.drawable.ic_client_next).mutate();
+            arrow.setTint(ui.MUTED);
+            if (destructive) row.setTextColor(ui.NEGATIVE);
+            row.setCompoundDrawablesRelativeWithIntrinsicBounds(leading, null, destructive ? null : arrow, null);
+        }
+        card.addView(row, ui.matchWrap());
+        return row;
+    }
+
+    private void addRegistrationId(LinearLayout card, String id) {
+        var heading = clientAction(card, "RegistrationID", 0);
+        var registration = ui.text(id == null || id.isEmpty() ? "未登记" : id, 13, ui.MUTED, ui.mono);
+        registration.setTextIsSelectable(true);
+        registration.setPadding(0, 0, 0, ui.dp(14));
+        card.addView(registration, ui.matchWrap());
+        Runnable update = () -> {
+            registration.setVisibility(registrationExpanded ? View.VISIBLE : View.GONE);
+            var arrow = getDrawable(registrationExpanded ? R.drawable.ic_expand_more
+                    : R.drawable.ic_client_next).mutate();
+            arrow.setTint(ui.MUTED);
+            heading.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, arrow, null);
+            heading.setStateDescription(registrationExpanded ? "已展开" : "已收起");
+        };
+        heading.setOnClickListener(view -> {
+            registrationExpanded = !registrationExpanded;
+            update.run();
+        });
+        update.run();
     }
 
     private void renderIfClientDetails() {
@@ -1580,6 +1609,7 @@ public final class ReleaseActivity extends Activity {
 
     @Override public void onResume() {
         super.onResume();
+        settings.invalidateModel();
         if (appearanceRecreatePending) {
             appearanceRecreatePending = false;
             recreateWithFade();

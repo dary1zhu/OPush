@@ -5,6 +5,18 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class ZygiskTargetManagerTest {
+    @Test public void switchingModelPreservesTargetAndProcessRules() {
+        String rules = "spoof=on\ncom.example.chat\n-com.example.skip\n# keep\n";
+        assertEquals(ZygiskTargetManager.Model.ONEPLUS, ZygiskTargetManager.parseModel(rules));
+        String selected = ZygiskTargetManager.withModel("profile=oplus\r\n" + rules,
+                ZygiskTargetManager.Model.FIND_N6);
+        assertEquals("profile=find_n6\n" + rules, selected);
+        assertEquals(ZygiskTargetManager.Model.FIND_N6,
+                ZygiskTargetManager.parseStatus(selected, "com.example.chat").model());
+        assertEquals("profile=oplus\n" + rules,
+                ZygiskTargetManager.withModel(selected, ZygiskTargetManager.Model.ONEPLUS));
+    }
+
     @Test public void rootCheckRequiresUidZeroAndDoesNotReadModuleConfig() {
         assertEquals(ZygiskTargetManager.RootAccess.GRANTED, ZygiskTargetManager.checkRootAccess(script -> {
             assertEquals("/system/bin/id -u", script);

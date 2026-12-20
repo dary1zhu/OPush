@@ -60,7 +60,10 @@ $BOOTMODE && boot_actions || recovery_actions
 
 # Extract common files. The Magisk-specific installer is intentionally named
 # differently from install.sh so KernelSU uses its standard customize.sh path.
-unzip -oj "$ZIPFILE" module.prop magisk-install.sh uninstall.sh OPlusCut_guard.sh 'common/*' -d $TMPDIR >&2
+unzip -oj "$ZIPFILE" module.prop check_zygisk.sh magisk-install.sh uninstall.sh OPlusCut_guard.sh 'common/*' -d $TMPDIR >&2
+
+[ -r "$TMPDIR/check_zygisk.sh" ] || abort "! 缺少 Zygisk 检查脚本"
+. "$TMPDIR/check_zygisk.sh"
 
 [ ! -f $TMPDIR/magisk-install.sh ] && abort "! Unable to extract zip file!"
 # Load install script

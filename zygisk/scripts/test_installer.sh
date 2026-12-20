@@ -15,6 +15,23 @@ KSU=true
 ui_print() { echo "$*"; }
 abort() { echo "$*" >&2; exit 1; }
 
+sed "s|/data/adb/modules/|$TMP_DIR/modules/|g" "$ROOT/magisk/check_zygisk.sh" > "$MODPATH/check_zygisk.sh"
+magisk() { echo "value=$zygisk_enabled"; }
+zygisk_enabled=0
+if ( . "$TMP_DIR/customize.sh" ); then exit 1; fi
+[ ! -e "$TMP_DIR/config" ]
+zygisk_enabled=1
+( . "$MODPATH/check_zygisk.sh" )
+zygisk_enabled=0
+provider="$TMP_DIR/modules/zygisksu"
+mkdir -p "$provider"
+touch "$provider/module.prop"
+for flag in disable remove; do
+  touch "$provider/$flag"
+  if ( . "$MODPATH/check_zygisk.sh" ); then exit 1; fi
+  rm "$provider/$flag"
+done
+
 . "$TMP_DIR/customize.sh"
 [ "$MODE" = spoof ]
 [ -z "$REPLACE" ]

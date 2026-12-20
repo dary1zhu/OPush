@@ -74,6 +74,21 @@ final class ClientRegistrationStore {
             throw new SecurityException("IDENTITY_CHANGED");
     }
 
+    static synchronized void deleteMissingClient(Context context, String app, String mini,
+            String expectedRegistrationId) throws Exception {
+        var current = context.getSharedPreferences(key(app, mini), Context.MODE_PRIVATE);
+        if (!app.equals(current.getString("client_package", ""))
+                || !mini.equals(current.getString("mini_program", ""))
+                || !current.getString("registration_id", "").equals(expectedRegistrationId)
+                || verifyInstalled(context, app, mini)) {
+            throw new IllegalStateException("CLIENT_CHANGED");
+        }
+        if (!current.edit().clear().putInt("schema_version", 2)
+                .putString("signer", current.getString("signer", ""))
+                .putString("credential_fingerprint", current.getString("credential_fingerprint", ""))
+                .commit()) throw new IllegalStateException("STATE");
+    }
+
     static synchronized void remove(Context context, String app, String mini) throws Exception {
         java.io.File dir = new java.io.File(context.getApplicationInfo().dataDir, "shared_prefs");
         java.util.Set<String> names = new java.util.HashSet<>();

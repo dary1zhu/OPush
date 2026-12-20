@@ -1,8 +1,10 @@
 package com.coloros.mcs;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -59,6 +61,9 @@ final class ReleaseSettings {
     private ZygiskTargetManager.RootAccess rootAccess;
     private boolean checkingRoot;
     private boolean expandDelegation;
+    private ZygiskTargetManager.Model model;
+    private boolean modelPending;
+    private boolean modelChecked;
 
     Page page = Page.HOME;
 
@@ -72,7 +77,10 @@ final class ReleaseSettings {
     }
 
     void render(ReleaseDashboardState state, LinearLayout content) {
-        if (page != Page.ADVANCED) expandDelegation = false;
+        if (page != Page.ADVANCED) {
+            expandDelegation = false;
+            modelChecked = false;
+        }
         switch (page) {
             case HOME -> home(state, content);
             case SERVICE -> service(state, content);
@@ -177,7 +185,7 @@ final class ReleaseSettings {
         host.addWallpaperCard(content);
     }
 
-    private LinearLayout permissionGroup(LinearLayout content, String title) {
+    private LinearLayout settingsGroup(LinearLayout content, String title) {
         var heading = ui.text(title, 13, ui.MUTED, ui.medium);
         heading.setPadding(ui.dp(16), 0, 0, ui.dp(8));
         content.addView(heading, ui.matchWrap());
@@ -188,13 +196,13 @@ final class ReleaseSettings {
     }
 
     private void service(ReleaseDashboardState state, LinearLayout content) {
-        var service = permissionGroup(content, "服务必需");
+        var service = settingsGroup(content, "服务必需");
         service.addView(link(Page.DEVICE.title, null,
                 state.deviceEnrolled ? "已登记" : "未登记",
                 state.deviceEnrolled ? ui.POSITIVE : ui.WARNING,
                 () -> host.showPage(Page.DEVICE)));
         content.addView(ui.gap(18));
-        var basic = permissionGroup(content, "基础权限");
+        var basic = settingsGroup(content, "基础权限");
         basic.addView(link("通知权限", null,
                 state.notificationsEnabled ? "已允许" : "已关闭",
                 state.notificationsEnabled ? ui.MUTED : ui.WARNING,
@@ -206,7 +214,7 @@ final class ReleaseSettings {
                 () -> activity.startActivity(
                         new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))));
         content.addView(ui.gap(18));
-        var extra = permissionGroup(content, "扩展权限");
+        var extra = settingsGroup(content, "扩展权限");
         String status = checkingRoot ? "检查中…" : rootAccess == null ? "未检查" : switch (rootAccess) {
             case GRANTED -> "已授权";
             case DENIED -> "已拒绝";
@@ -376,11 +384,56 @@ final class ReleaseSettings {
         }
         expandDelegation = false;
         advanced.addView(ui.divider());
+        if (!modelChecked && !modelPending) loadModel(null);
+        var modelRow = link("伪装机型", null, model == null ? null : model.label, ui.MUTED, this::chooseModel);
+        modelRow.setEnabled(model != null && !modelPending);
+        if (!modelRow.isEnabled()) modelRow.setAlpha(.5f);
+        advanced.addView(modelRow, ui.matchWrap());
+        advanced.addView(ui.divider());
         var targets = link("Zygisk 目标应用", null, ZygiskTargetManager.cachedCount(activity),
                 ui.MUTED, host::openZygisk);
         targets.setMinimumHeight(ui.dp(66));
         advanced.addView(targets, ui.matchWrap());
         content.addView(advanced, ui.matchWrap());
+    }
+
+    void invalidateModel() {
+        modelChecked = false;
+    }
+
+    private void loadModel(ZygiskTargetManager.Model requested) {
+        modelPending = true;
+        rootWorker.execute(() -> {
+            ZygiskTargetManager.Model result = null;
+            try {
+                result = ZygiskTargetManager.configureModel(requested);
+            } catch (ZygiskTargetManager.Failure failure) {
+                if (requested != null) activity.runOnUiThread(() -> host.toast(failure.userMessage()));
+            }
+            var resolved = result;
+            activity.runOnUiThread(() -> {
+                if (activity.isDestroyed() || activity.isFinishing()) return;
+                modelPending = false;
+                modelChecked = requested == null || resolved != null;
+                model = resolved;
+                if (page == Page.ADVANCED) host.render();
+            });
+        });
+    }
+
+    private void chooseModel() {
+        if (model == null || modelPending) return;
+        var models = ZygiskTargetManager.Model.values();
+        String[] labels = new String[models.length];
+        for (int index = 0; index < models.length; index++) labels[index] = models[index].label;
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle("伪装机型")
+                .setSingleChoiceItems(labels, model.ordinal(), (dialog, index) -> {
+                    dialog.dismiss();
+                    if (models[index] == model) return;
+                    loadModel(models[index]);
+                    host.render();
+                }).show();
     }
 
     private void expandDetails(View details) {
@@ -407,7 +460,7 @@ final class ReleaseSettings {
     private void about(LinearLayout content) {
         var brand = ui.vertical();
         brand.setGravity(android.view.Gravity.CENTER);
-        brand.setPadding(0, ui.dp(30), 0, ui.dp(40));
+        brand.setPadding(0, ui.dp(24), 0, ui.dp(24));
         var logo = new ImageView(activity);
         logo.setImageResource(R.mipmap.ic_launcher);
         brand.addView(logo, new LinearLayout.LayoutParams(ui.dp(72), ui.dp(72)));
@@ -417,13 +470,49 @@ final class ReleaseSettings {
         brand.addView(name, ui.matchWrap());
         content.addView(brand, ui.matchWrap());
         var summary = ui.card();
-        summary.addView(ui.keyValue("Framework 版本", BuildConfig.VERSION_NAME));
+        summary.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(4));
+        summary.addView(ui.settingRow("版本", null, ui.settingTitle(BuildConfig.VERSION_NAME), false));
         summary.addView(ui.gap(14));
         summary.addView(ui.divider());
         summary.addView(ui.gap(14));
-        summary.addView(ui.keyValue("兼容 SDK 版本",
-                BuildConfig.MCS_VERSION_NAME + " · " + BuildConfig.MCS_VERSION_CODE));
+        summary.addView(ui.settingRow("兼容 SDK 版本", null,
+                ui.settingTitle(BuildConfig.MCS_VERSION_NAME + " · " + BuildConfig.MCS_VERSION_CODE), false));
+        summary.addView(ui.gap(14));
+        String project = "walkonbothsides/OPush";
+        addGithubLink(summary, "项目主页", project, project);
         content.addView(summary, ui.matchWrap());
+        content.addView(ui.gap(22));
+        var credits = settingsGroup(content, "致谢");
+        addGithubLink(credits, "NihilityT/MiPushFramework", null, "NihilityT/MiPushFramework");
+        addGithubLink(credits, "magisk317/MiPushFramework", null, "magisk317/MiPushFramework");
+        addGithubLink(credits, "HMSPush", null, "fei-ke/HMSPush");
+        addGithubLink(credits, "Android Notification Icon Project (ANIP)", "Android 通知图标适配计划",
+                "BetterAndroid/android-notification-icon-project");
+        addGithubLink(credits, "toorux", "应用图标设计规划", "toorux?tab=repositories");
+        addGithubLink(credits, "Material Components for Android", null,
+                "material-components/material-components-android");
+        addGithubLink(credits, "Geist", null, "vercel/geist-font");
+    }
+
+    private void addGithubLink(LinearLayout group, String title, String description, String path) {
+        if (group.getChildCount() > 0) group.addView(ui.divider());
+        var arrow = new ImageView(activity);
+        arrow.setImageResource(R.drawable.ic_arrow_back);
+        arrow.setRotation(135f);
+        arrow.setColorFilter(ui.MUTED);
+        var row = ui.settingRow(title, description, arrow, false);
+        row.setMinimumHeight(ui.dp(56));
+        row.setPadding(0, ui.dp(12), 0, ui.dp(12));
+        row.setFocusable(true);
+        row.setContentDescription(description == null ? title : title + "，" + description);
+        row.setOnClickListener(view -> {
+            try {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/" + path)));
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                host.toast("无法打开链接");
+            }
+        });
+        group.addView(row);
     }
 
     private LinearLayout link(String title, String description, String value, int color,
