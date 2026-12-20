@@ -1,10 +1,6 @@
 package com.coloros.mcs;
 
 import android.content.Context;
-import java.io.File;
-import java.nio.file.Files;
-import java.security.KeyFactory;
-import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 
 final class SessionPreparation {
@@ -23,11 +19,7 @@ final class SessionPreparation {
             stage = "NATIVE";
             NativeCipher.load(context);
             stage = "PUBLIC_KEY";
-            byte[] publicBytes = Files.readAllBytes(new File(context.getFilesDir(), "mcs-crypto-research/session-public.der").toPath());
-            if (!"0a4433ab2ffcb20690aa6e65e7711e763480cfbd9d86b726d6bdf513a553c7f0".equals(
-                    McsSessionMaterial.hex(java.security.MessageDigest.getInstance("SHA-256").digest(publicBytes), false)))
-                throw new IllegalStateException("PUBLIC_KEY_HASH");
-            var wrappingKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(publicBytes));
+            var wrappingKey = VendorRuntime.sessionPublicKey(context);
             stage = "INPUTS";
             metadata = PushInputs.metadata(context);
             key = McsSessionMaterial.newProtocolKey();

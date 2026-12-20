@@ -16,7 +16,10 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = 'OppoMcsApkPoc'
-include ':app', ':client-probe'
+if (!file('vendor/build.gradle').isFile()) {
+    throw new GradleException('OPush-Vendor is missing. Run git submodule update --init --recursive with access to both repositories.')
+}
+include ':app', ':vendor', ':client-probe'
 include ':stdid-provider', ':openid-provider'
 // Optional REAL Heytap SDK test. Include only when the developer supplies an authorized AAR.
 if (file('real-sdk-probe/libs/heytap-push.aar').exists()) {

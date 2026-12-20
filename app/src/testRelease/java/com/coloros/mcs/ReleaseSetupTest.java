@@ -67,16 +67,16 @@ public class ReleaseSetupTest {
 
     @Test public void nativeInputRejectsEmptyOversizedAndCorruptFiles() throws Exception {
         File destination = new File(RuntimeEnvironment.getApplication().getCacheDir(), "bounded");
-        assertThrows(IOException.class, () -> ReleaseRuntime.copy(new ByteArrayInputStream(new byte[0]), destination, 3));
+        assertThrows(IOException.class, () -> VendorRuntime.copy(new ByteArrayInputStream(new byte[0]), destination, 3));
         destination.setWritable(true);
-        assertThrows(IOException.class, () -> ReleaseRuntime.copy(new ByteArrayInputStream(new byte[4]), destination, 3));
-        assertThrows(Exception.class, () -> ReleaseRuntime.require(destination, NativeCipher.SHA));
+        assertThrows(IOException.class, () -> VendorRuntime.copy(new ByteArrayInputStream(new byte[4]), destination, 3));
+        assertThrows(Exception.class, () -> VendorRuntime.require(destination, NativeCipher.SHA));
     }
 
     @Test public void missingLocalRuntimeCannotBecomeConfiguredByAStoredSuccessFlag() {
         var context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences(ReleaseSetup.STATE, 0).edit().putString("status", "SETUP_COMPLETE").commit();
-        assertThrows(Exception.class, () -> ReleaseRuntime.validate(context));
+        assertThrows(Exception.class, () -> VendorRuntime.validate(context));
         assertFalse(ReleaseServiceController.hasRuntime(context));
         assertFalse(CnSessionService.ready(context));
     }

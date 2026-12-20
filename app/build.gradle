@@ -8,6 +8,7 @@ if (!(opushVersion ==~ /[1-9][0-9]{0,4}\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)/)) {
 }
 def (major, minor, patch) = opushVersion.split(/\./).collect { it.toInteger() }
 
+
 android {
     namespace 'com.coloros.mcs'
     compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -99,11 +100,11 @@ android {
         res.srcDirs += ['src/enrollmentResearch/res']
     }
     sourceSets.testRuntimeResearch.java.srcDirs += ['src/testDebug/java', 'src/testEnrollmentResearch/java']
-    // Release includes only project-owned shared sources and pinned native/public inputs.
-    sourceSets.release.assets.exclude '**/*.dex', '**/*.apk'
+    sourceSets.release.assets.setSrcDirs([])
 }
 
 dependencies {
+    implementation project(':vendor')
     implementation 'com.highcapable.anip:anip-sdk:1.0.0'
     implementation 'com.google.android.material:material:1.13.0'
     releaseImplementation 'org.tiqian:tiqian-android-view:0.1.0-alpha.21'
@@ -164,6 +165,7 @@ def verifyDexFreeRelease = tasks.register('verifyDexFreeRelease') {
             new java.util.zip.ZipFile(apk).withCloseable { zip ->
                 zip.entries().each { entry ->
                     if (!entry.directory) {
+                        if (entry.name.endsWith('/libmmkv.so')) throw new GradleException('Unexpected MMKV library in Release')
                         boolean appDex = entry.name ==~ /classes\d*\.dex/
                         if (!appDex && (entry.name.endsWith('.dex') || entry.name.endsWith('.apk')))
                             throw new GradleException('Nested executable in Release: ' + entry.name)

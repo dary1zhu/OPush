@@ -4,11 +4,22 @@ OPush 是面向 Android 12 及以上系统的 OPPO 推送兼容服务。它为�
 
 ## 构建条件
 
+主仓库通过 Git 子模块固定 `OPush-Vendor` 的版本。构建需要两个仓库的读取权限。首次检出时运行
+
+```sh
+git clone --recurse-submodules https://github.com/walkonbothsides/OPush.git
+cd OPush
+```
+
+已有工作目录在拉取更新后运行 `git submodule update --init --recursive`。
+
 使用 JDK 17、Android SDK 37、Build Tools 36.1.0 和 NDK 27.3.13750724。应用包名为 `com.coloros.mcs`。如果设备已安装同包名服务，请先核对签名与版本码。
 
-完整在线功能依赖三份本地文件，详见 [运行文件清单](app/src/release/assets/mcs-runtime/README.md)。源码仓库不包含这些文件。缺少它们时，生成的 APK 无法完成在线登记与连接。发布包含这些文件的安装包前需确认再分发权限。
+Release 构建需要两份本地文件，详见 [运行文件清单](vendor/README.md)。源码仓库不包含这些文件。发布安装包前需确认再分发权限。
 
 ## 正式构建
+
+将两份已获授权的运行文件放在同一目录，通过 Gradle 参数 `-PopushRuntimeDir=/path/to/runtime` 指定。省略参数时使用 `app/src/release/assets/mcs-runtime/`。任一文件缺失或为空都会中止构建。
 
 普通 Release 先生成未签名 APK。在项目根目录用 PowerShell 执行：
 

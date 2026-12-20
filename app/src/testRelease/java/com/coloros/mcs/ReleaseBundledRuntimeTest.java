@@ -1,7 +1,6 @@
 package com.coloros.mcs;
 
 import static org.junit.Assert.*;
-import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -12,6 +11,15 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 32)
 public class ReleaseBundledRuntimeTest {
+    @Test public void releaseNeedsOnlyCipherAndSessionKey() throws Exception {
+        var context = RuntimeEnvironment.getApplication();
+        assertArrayEquals(new String[]{"libheytap_mcs_cipheralgo_fixed.so", "session-public.der"}, VendorRuntime.NAMES);
+        assertEquals(VendorRuntime.NAMES.length, VendorRuntime.HASHES.length);
+        assertEquals("mcs-native-research", VendorRuntime.target(context, 0).getParentFile().getName());
+        assertEquals("mcs-crypto-research", VendorRuntime.target(context, 1).getParentFile().getName());
+        assertFalse(java.util.Arrays.asList(context.getAssets().list("mcs-runtime")).contains("libmmkv.so"));
+    }
+
     @Test public void migrationPreservesStateAndRemovesOnlyOldDexAfterHeartbeat() throws Exception {
         var context = RuntimeEnvironment.getApplication();
         var saved = context.getSharedPreferences("enrollment_state", 0);
@@ -38,13 +46,14 @@ public class ReleaseBundledRuntimeTest {
 
     @Test public void preparesBundledRuntimeWithoutExternalFilesAndPreservesEnrollment() throws Exception {
         var context = RuntimeEnvironment.getApplication();
-        Assume.assumeTrue("Local OEM sample is not part of Git", ReleaseRuntime.hasBundledRuntime(context));
+        assertTrue(VendorRuntime.hasBundledRuntime(context));
         var saved = context.getSharedPreferences("enrollment_state", 0);
         saved.edit().putString("device_id", "synthetic-own-state").putBoolean("device_enrollment_accepted", true).commit();
         var before = saved.getAll();
         assertFalse(ReleaseServiceController.hasRuntime(context));
         ReleaseRuntime.prepare(context);
-        ReleaseRuntime.validate(context);
+        VendorRuntime.validate(context);
+        assertEquals("RSA", VendorRuntime.sessionPublicKey(context).getAlgorithm());
         assertTrue(ReleaseServiceController.hasRuntime(context));
         ReleaseRuntime.prepare(context);
         assertStatePreserved(before, saved.getAll());
@@ -62,7 +71,7 @@ public class ReleaseBundledRuntimeTest {
 
     @Test public void bundledReleaseHidesManualImportControl() {
         var context = RuntimeEnvironment.getApplication();
-        Assume.assumeTrue(ReleaseRuntime.hasBundledRuntime(context));
+        assertTrue(VendorRuntime.hasBundledRuntime(context));
         var controller = Robolectric.buildActivity(ReleaseActivity.class).create();
         try {
             var views = new java.util.ArrayList<android.view.View>();

@@ -1,5 +1,6 @@
 **/build/
 .gradle/
+.kotlin/
 local.properties
 real-sdk-probe/libs/*.aar
 
@@ -10,9 +11,7 @@ app/src/enrollmentResearch/res/raw/research_ca.pem
 
 # OEM runtime pieces extracted from the local MCS sample; never commit binaries.
 local-samples/
-app/src/release/assets/mcs-runtime/*.dex
-app/src/release/assets/mcs-runtime/*.so
-app/src/release/assets/mcs-runtime/*.der
+/app/src/release/assets/mcs-runtime/
 
 # Local delivery artifacts, snapshots and nested external checkout.
 /archive-builds/

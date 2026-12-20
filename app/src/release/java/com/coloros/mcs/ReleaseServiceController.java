@@ -2,7 +2,6 @@ package com.coloros.mcs;
 
 import android.content.Context;
 import android.content.Intent;
-import java.io.File;
 
 /** Enables the existing endpoint and resumes only this installation's configured CN session. */
 public final class ReleaseServiceController {
@@ -69,12 +68,7 @@ public final class ReleaseServiceController {
     }
 
     static boolean hasRuntime(Context context) {
-        for (String path : new String[]{"mcs-crypto-research/session-public.der",
-                "mcs-native-research/libheytap_mcs_cipheralgo_fixed.so",
-                "mcs-native-research/libmmkv.so"})
-            if (!new File(context.getFilesDir(), path).isFile()) return false;
-        // Native inputs are hash-validated by the installer on the session worker.
-        return true;
+        return VendorRuntime.installed(context);
     }
 
     // Sync persistence is intentional: state must survive a process exit before proceeding.
