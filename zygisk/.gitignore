@@ -1,0 +1,4 @@
+build/
+module/target/
+magisk/zygisk/
+*.zip

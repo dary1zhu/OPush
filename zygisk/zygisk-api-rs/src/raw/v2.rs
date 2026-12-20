@@ -1,0 +1,68 @@
+use core::ptr::NonNull;
+
+use jni::{EnvUnowned, sys::JNINativeMethod};
+use libc::{c_char, c_int, c_long};
+
+use crate::api::V2;
+
+use super::{ApiTableRef, BaseApi, Instance, ModuleAbi, ModuleAbiRef, ZygiskRaw};
+
+pub(crate) mod transparent {
+
+    pub use crate::raw::v1::transparent::{AppSpecializeArgs, ServerSpecializeArgs, ZygiskOption};
+
+    bitflags::bitflags! {
+        pub struct StateFlags: u32 {
+            const PROCESS_GRANTED_ROOT = (1 << 0);
+            const PROCESS_ON_DENYLIST = (1 << 1);
+        }
+    }
+}
+#[repr(C)]
+pub struct ApiTable {
+    pub(crate) base: BaseApi<V2>,
+
+    pub(crate) hook_jni_native_methods_fn: for<'a> unsafe extern "C" fn(
+        EnvUnowned<'a>,
+        *const c_char,
+        NonNull<JNINativeMethod>,
+        c_int,
+    ),
+    pub(crate) plt_hook_register_fn: unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        *const libc::c_void,
+        &mut *const libc::c_void,
+    ),
+    pub(crate) plt_hook_exclude_fn: unsafe extern "C" fn(*const c_char, *const c_char),
+    pub(crate) plt_hook_commit_fn: extern "C" fn() -> bool,
+    pub(crate) connect_companion_fn: unsafe extern "C" fn(NonNull<Instance>) -> c_int,
+    pub(crate) set_option_fn: unsafe extern "C" fn(NonNull<Instance>, transparent::ZygiskOption),
+    pub(crate) get_module_dir_fn: unsafe extern "C" fn(NonNull<Instance>) -> c_int,
+    pub(crate) get_flags_fn: unsafe extern "C" fn(NonNull<Instance>) -> u32,
+}
+
+impl<'a> ZygiskRaw<'a> for V2 {
+    const API_VERSION: c_long = 2;
+    type ApiTable = ApiTable;
+    type AppSpecializeArgs = transparent::AppSpecializeArgs<'a>;
+    type ServerSpecializeArgs = transparent::ServerSpecializeArgs<'a>;
+
+    #[inline(always)]
+    fn abi_from_module(module: &'a mut super::RawModule<'a, V2>) -> ModuleAbi<'a, Self> {
+        super::define_module_abi!(
+            V2,
+            module,
+            super::RawModule<'a, V2>,
+            transparent::AppSpecializeArgs<'a>,
+            transparent::ServerSpecializeArgs<'a>
+        )
+    }
+
+    #[inline(always)]
+    fn register_module_fn(
+        table: ApiTableRef<Self>,
+    ) -> unsafe extern "C" fn(ApiTableRef<Self>, ModuleAbiRef<'_, Self>) -> bool {
+        super::forward_register_module!(table)
+    }
+}

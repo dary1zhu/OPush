@@ -1,0 +1,6 @@
+id=opush_zygisk
+name=OPush 伪装模块
+version=v1.0.8
+versionCode=19
+author=walkonbothsides
+description=OPlus/OPPO property compatibility mask
