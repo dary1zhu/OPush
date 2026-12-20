@@ -12,7 +12,7 @@ OPush 让接入 OPPO Push SDK 的应用在 Android 12 及以上设备上接收�
 <details>
 <summary>从源码构建</summary>
 
-需要 JDK 17、Android SDK 37、Build Tools 36.1.0 和 NDK 27.3.13750724。构建前请确认有权访问私有子模块 [OPush-Vendor](vendor)，并按其说明准备两份本地运行文件。
+需要 JDK 17、Android SDK 37、Build Tools 36.1.0 和 NDK 27.3.13750724。构建前请确认有权访问私有子模块 [OPush-Vendor](https://github.com/walkonbothsides/OPush-Vendor)，并按其说明准备两份本地运行文件。
 
 ```sh
 git clone --recurse-submodules https://github.com/walkonbothsides/OPush.git
