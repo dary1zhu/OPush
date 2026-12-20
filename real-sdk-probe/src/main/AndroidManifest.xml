@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <queries>
+        <package android:name="com.coloros.mcs"/>
+        <package android:name="com.heytap.mcs"/>
+        <intent><action android:name="com.mcs.action.RECEIVE_SDK_MESSAGE"/></intent>
+        <intent><action android:name="com.coloros.mcssdk.action.RECEIVE_SDK_MESSAGE"/></intent>
+    </queries>
+    <application android:label="Heytap Real SDK Probe" android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".RealSdkProbeActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

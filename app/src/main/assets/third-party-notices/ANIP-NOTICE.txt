@@ -1,0 +1,9 @@
+Android Notification Icon Project SDK 1.0.0 (ANIP)
+Copyright (C) 2019 HighCapable
+https://github.com/BetterAndroid/android-notification-icon-project
+Licensed under Apache License 2.0; see ANIP-LICENSE.txt.
+
+The official SDK downloads the global icon resource bundle and retains it privately.
+App names and logos belong to their respective owners and indicate compatibility,
+without affiliation or endorsement. The SDK and resource authors are credited in
+the upstream project and each resource's contributors metadata.

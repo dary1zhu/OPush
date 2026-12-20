@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- This diagnostic module never posts notifications or declares SDK message
+         callback components. The supplied AAR retains an unused notify path.
+         Remove this narrow exception before testing notification delivery. -->
+    <issue id="NotificationPermission">
+        <ignore regexp="usage from com\.heytap\.mcssdk\.d\.b"/>
+    </issue>
+</lint>

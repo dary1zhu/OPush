@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="com.coloros.mcs.permission.REGISTRATION_RESEARCH" />
+    <uses-permission android:name="com.coloros.mcs.permission.SEND_MCS_MESSAGE" />
+    <queries>
+        <package android:name="com.coloros.mcs" />
+        <package android:name="com.wzn556.notifyme" />
+    </queries>
+    <application android:label="MCS Device Enrollment Research"
+        android:networkSecurityConfig="@xml/research_network_security"
+        tools:replace="android:label">
+        <activity android:name=".DexFreeContractActivity" android:exported="true" android:process=":originalcontract" />
+        <activity android:name=".DexFreeNativeProbeActivity" android:exported="true"
+            android:process=":dexfreejni" />
+        <!-- Keep the foreground type visible to Lint's variant-manifest check. -->
+        <service android:name=".CompatibilityService" android:foregroundServiceType="specialUse" />
+        <service android:name=".CnSessionService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started CN push connection with heartbeat and network recovery" />
+        </service>
+        <meta-data android:name="supportOpenPush" tools:node="remove" />
+        <activity android:name="com.coloros.mcs.MainActivity" tools:node="remove" />
+        <service android:name="com.coloros.mcs.McsEntryService" tools:node="remove" />
+        <activity android:name=".AppRegistrationResearchActivity" android:exported="false" />
+        <activity android:name=".RegistrationCallbackResearchActivity" android:exported="false" />
+        <activity android:name=".ConnectContractResearchActivity" android:exported="false" />
+        <activity android:name=".SessionInputsResearchActivity" android:exported="false" />
+        <activity android:name=".CnSessionResearchActivity" android:exported="false" />
+        <activity android:name=".CnServiceActivity" android:exported="false" />
+        <activity android:name="com.coloros.mcs.DeviceEnrollmentResearchActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@anim/release_motion_easing">
+    <alpha
+        android:duration="340"
+        android:fromAlpha="0"
+        android:toAlpha="1" />
+    <scale
+        android:duration="340"
+        android:fromXScale="0.985"
+        android:fromYScale="0.985"
+        android:pivotX="50%"
+        android:pivotY="50%"
+        android:toXScale="1"
+        android:toYScale="1" />
+    <translate
+        android:duration="340"
+        android:fromYDelta="1.5%"
+        android:toYDelta="0%" />
+</set>

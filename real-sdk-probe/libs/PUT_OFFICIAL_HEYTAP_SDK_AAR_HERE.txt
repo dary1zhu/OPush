@@ -1,0 +1,1 @@
+Place a lawfully obtained official Heytap SDK AAR here as heytap-push.aar. Do not commit it.

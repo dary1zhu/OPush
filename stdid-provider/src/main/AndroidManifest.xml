@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="com.coloros.mcs.permission.ID_RELAY" />
+    <queries><package android:name="com.coloros.mcs" /></queries>
+    <application android:label="OPlus OAID compatibility" android:allowBackup="false">
+        <service android:name="com.oplus.stdid.IdentifyService" android:exported="true">
+            <intent-filter><action android:name="action.com.oplus.stdid.ID_SERVICE" /></intent-filter>
+        </service>
+    </application>
+</manifest>

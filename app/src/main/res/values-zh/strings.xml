@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="poc_intro">OPPO MCS 兼容性验证\n此页面用于 IPC 兼容性测试，不包含云端连接、注册 ID 或消息投递。\n</string>
+    <string name="poc_start">启动兼容性服务</string>
+    <string name="poc_stop">停止兼容性服务</string>
+    <string name="poc_refresh">刷新 IPC 诊断</string>
+    <string name="poc_clear">测试前清空 IPC 诊断</string>
+    <string name="poc_details">包名：%1$s\n系统应用：%2$b\n清单 supportOpenPush：true\n\n%3$s</string>
+</resources>

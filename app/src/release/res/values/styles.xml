@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="ReleaseDialogAnimation">
+        <item name="android:windowEnterAnimation">@anim/release_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/release_dialog_exit</item>
+    </style>
+    <style name="ReleaseTallDialogAnimation">
+        <item name="android:windowEnterAnimation">@anim/release_tall_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/release_tall_dialog_exit</item>
+    </style>
+    <style name="ReleaseLogMenuAnimation">
+        <item name="android:windowEnterAnimation">@anim/release_log_menu_enter</item>
+        <item name="android:windowExitAnimation">@anim/release_log_menu_exit</item>
+    </style>
+</resources>

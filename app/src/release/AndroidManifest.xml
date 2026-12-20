@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <permission android:name="com.coloros.mcs.permission.SEND_MCS_MESSAGE" android:protectionLevel="signature" />
+    <permission android:name="com.heytap.mcs.permission.SEND_PUSH_MESSAGE" android:protectionLevel="signature" />
+    <uses-permission android:name="com.coloros.mcs.permission.SEND_MCS_MESSAGE" />
+    <uses-permission android:name="com.heytap.mcs.permission.SEND_PUSH_MESSAGE" />
+    <queries>
+        <package android:name="com.oplus.notificationmanager" />
+        <package android:name="com.wzn556.notifyme" />
+        <intent><action android:name="com.coloros.mcs.action.RECEIVE_MCS_MESSAGE" /></intent>
+        <intent><action android:name="com.heytap.mcs.action.RECEIVE_MCS_MESSAGE" /></intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+    <application android:label="@string/opush_name" tools:replace="android:label"
+        android:networkSecurityConfig="@xml/release_network_security">
+        <activity android:name=".MainActivity" tools:node="remove" />
+        <activity android:name=".ReleaseActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".CompatibilityService" android:foregroundServiceType="specialUse" />
+        <service android:name=".CnSessionService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="CN push connection enabled by the user with heartbeat and network recovery" />
+        </service>
+        <receiver android:name=".ReleaseResumeReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

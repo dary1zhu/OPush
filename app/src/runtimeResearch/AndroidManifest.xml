@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <permission android:name="com.coloros.mcs.permission.REGISTRATION_RESEARCH" android:protectionLevel="signature" />
+    <permission android:name="com.coloros.mcs.permission.SEND_MCS_MESSAGE" android:protectionLevel="signature" />
+    <uses-permission android:name="com.coloros.mcs.permission.REGISTRATION_RESEARCH" />
+    <uses-permission android:name="com.coloros.mcs.permission.SEND_MCS_MESSAGE" />
+    <queries><package android:name="com.wzn556.notifyme" /></queries>
+    <application android:label="MCS CN Runtime Research"
+        android:networkSecurityConfig="@xml/research_network_security" tools:replace="android:label">
+        <activity android:name="com.coloros.mcs.MainActivity" tools:node="remove" />
+        <service android:name=".CompatibilityService" android:foregroundServiceType="specialUse" />
+        <service android:name=".RegistrationRequestBridge" android:exported="true"
+            android:permission="com.coloros.mcs.permission.REGISTRATION_RESEARCH" />
+        <service android:name=".CnSessionService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started CN push connection with heartbeat and network recovery" />
+        </service>
+        <receiver android:name=".CnSessionResumeReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <activity android:name=".AppRegistrationResearchActivity" android:exported="false" />
+        <activity android:name=".RegistrationCallbackResearchActivity" android:exported="false" />
+        <activity android:name=".ConnectContractResearchActivity" android:exported="false" />
+        <activity android:name=".SessionInputsResearchActivity" android:exported="false" />
+        <activity android:name=".CnSessionResearchActivity" android:exported="false" />
+        <activity android:name=".CnServiceActivity" android:exported="false" />
+        <activity android:name=".DeviceEnrollmentResearchActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

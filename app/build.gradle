@@ -1,0 +1,194 @@
+plugins {
+    id 'com.android.application'
+}
+
+def opushVersion = providers.gradleProperty('opushVersionName').orElse('1.0.0').get()
+if (!(opushVersion ==~ /[1-9][0-9]{0,4}\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)/)) {
+    throw new GradleException('Expected major.minor.patch with major 1–99999 and minor and patch 0–99')
+}
+def (major, minor, patch) = opushVersion.split(/\./).collect { it.toInteger() }
+
+android {
+    namespace 'com.coloros.mcs'
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
+    buildToolsVersion '36.1.0'
+    defaultConfig {
+        applicationId 'com.coloros.mcs'
+        // The release console targets Android 12+ and is the app's only UI.
+        minSdk 31
+        targetSdk 36
+        versionCode major * 10000 + minor * 100 + patch
+        versionName opushVersion
+        buildConfigField 'int', 'MCS_VERSION_CODE', '53604'
+        buildConfigField 'String', 'MCS_VERSION_NAME', '"5.36.4"'
+        testInstrumentationRunner 'com.coloros.mcs.DexFreeDeviceChecks'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            jvmArgs '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                    '--add-opens=java.base/java.util=ALL-UNNAMED',
+                    '--add-opens=java.base/java.io=ALL-UNNAMED',
+                    '--add-opens=java.base/java.net=ALL-UNNAMED',
+                    '--add-opens=java.base/java.security=ALL-UNNAMED',
+                    '--add-opens=java.base/java.text=ALL-UNNAMED',
+                    '--add-opens=java.base/jdk.internal.access=ALL-UNNAMED',
+                    '--add-opens=java.desktop/java.awt.font=ALL-UNNAMED',
+                    '--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED'
+        }
+    }
+    testBuildType 'release'
+    buildFeatures {
+        buildConfig = true
+    }
+    packaging {
+        resources {
+            excludes += [
+                    'META-INF/AL2.0',
+                    'META-INF/LGPL2.1',
+                    'META-INF/LICENSE.md',
+                    'META-INF/LICENSE-notice.md'
+            ]
+        }
+    }
+    buildTypes {
+        release {
+            if (project.hasProperty('mcsSetupValidation')) applicationIdSuffix '.setupvalidation'
+            if (project.hasProperty('mcsDexFreeValidation')) applicationIdSuffix '.dexfreevalidation'
+            if (project.hasProperty('mcsSdkValidation')) applicationIdSuffix '.sdkvalidation'
+            debuggable false
+            minifyEnabled false
+            if (project.hasProperty('mcsSetupValidation') || project.hasProperty('mcsDexFreeValidation')
+                    || project.hasProperty('mcsSdkValidation')) signingConfig signingConfigs.debug
+            buildConfigField 'String', 'RESEARCH_PROXY_HOST', '\"\"'
+            buildConfigField 'int', 'RESEARCH_PROXY_PORT', '8080'
+        }
+        // Isolated network research variant. Connects directly by default; an HTTP proxy is
+        // opt-in via -PmcsResearchProxyHost and is never a CI prerequisite.
+        enrollmentResearch {
+            initWith debug
+            applicationIdSuffix '.enrollmentresearch'
+            matchingFallbacks = ['debug']
+            buildConfigField 'String', 'RESEARCH_PROXY_HOST', '"' + (project.findProperty('mcsResearchProxyHost') ?: '') + '"'
+            buildConfigField 'int', 'RESEARCH_PROXY_PORT', (project.findProperty('mcsResearchProxyPort') ?: '8080').toString()
+        }
+        // Local runtime integration: owns com.coloros.mcs enrollment; samples are supplied privately after install.
+        runtimeResearch {
+            initWith enrollmentResearch
+            applicationIdSuffix ''
+            matchingFallbacks = ['enrollmentResearch', 'debug']
+        }
+    }
+    sourceSets.enrollmentResearch.java.srcDirs += ['src/debug/java']
+    sourceSets.main.java.srcDirs += [rootProject.file('identifier-shared/src')]
+    sourceSets.debug.java.srcDirs += ['src/push/java']
+    sourceSets.enrollmentResearch.java.srcDirs += ['src/push/java', 'src/engine/java', 'src/research/java']
+    sourceSets.runtimeResearch.java.srcDirs += ['src/push/java', 'src/engine/java', 'src/research/java']
+    sourceSets.release.java.srcDirs += ['src/push/java', 'src/engine/java']
+    sourceSets.testDebug.java.srcDirs += ['src/testPush/java']
+    sourceSets.testEnrollmentResearch.java.srcDirs += ['src/testPush/java', 'src/testEngine/java']
+    sourceSets.testRuntimeResearch.java.srcDirs += ['src/testPush/java', 'src/testEngine/java']
+    sourceSets.testRelease.java.srcDirs += ['src/testPush/java', 'src/testEngine/java']
+    sourceSets.main.java.exclude 'com/heytap/openid/IdentifyService.java'
+    sourceSets.runtimeResearch {
+        java.srcDirs += ['src/debug/java', 'src/enrollmentResearch/java']
+        res.srcDirs += ['src/enrollmentResearch/res']
+    }
+    sourceSets.testRuntimeResearch.java.srcDirs += ['src/testDebug/java', 'src/testEnrollmentResearch/java']
+    // Release includes only project-owned shared sources and pinned native/public inputs.
+    sourceSets.release.assets.exclude '**/*.dex', '**/*.apk'
+}
+
+dependencies {
+    implementation 'com.highcapable.anip:anip-sdk:1.0.0'
+    implementation 'com.google.android.material:material:1.13.0'
+    releaseImplementation 'org.tiqian:tiqian-android-view:0.1.0-alpha.21'
+    compileOnly 'de.robv.android.xposed:api:82'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.17'
+}
+
+androidComponents.beforeVariants(androidComponents.selector().all()) { variant ->
+    variant.hostTests.values().each { test ->
+        if (test.type == com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE) {
+            test.enable = true
+            test.includeAndroidResources = true
+        }
+    }
+}
+
+// A native-free APK loses an install-time --abi override when Android rescans packages.
+// Only the local runtime needs ARM64 to load the tester-supplied private runtime.
+def runtimeJni = layout.buildDirectory.dir('generated/runtimeJni')
+android.sourceSets.runtimeResearch.jniLibs.srcDir(runtimeJni.get().asFile)
+android.sourceSets.release.jniLibs.srcDir(runtimeJni.get().asFile)
+def runtimeAbi = tasks.register('compileRuntimeAbi', Exec) {
+    def sdk = androidComponents.sdkComponents.sdkDirectory
+    def ndk = sdk.map { it.dir('ndk/27.3.13750724') }
+    def host = System.getProperty('os.name').toLowerCase()
+    def hostTag = host.contains('windows') ? 'windows-x86_64' :
+            host.contains('mac') ? 'darwin-x86_64' : 'linux-x86_64'
+    def source = file('src/runtimeResearch/native/runtime_abi.c')
+    def output = runtimeJni.map { it.file('arm64-v8a/libmcs_runtime_abi.so') }
+    inputs.file(source)
+    inputs.property('ndkVersion', '27.3.13750724')
+    outputs.file(output)
+    doFirst {
+        def clang = ndk.get().file("toolchains/llvm/prebuilt/${hostTag}/bin/clang" +
+                (host.contains('windows') ? '.exe' : '')).asFile
+        if (!clang.isFile()) throw new GradleException(
+                'runtimeResearch requires SDK package ndk;27.3.13750724')
+        output.get().asFile.parentFile.mkdirs()
+        commandLine clang, '--target=aarch64-linux-android26', '-shared', '-fPIC', '-nostdlib',
+                '-Wl,-soname,libmcs_runtime_abi.so', '-Wl,-z,max-page-size=16384',
+                '-Wl,--build-id=none', '-o', output.get().asFile, source
+    }
+}
+afterEvaluate {
+    tasks.matching { it.name in ['packageRuntimeResearch', 'mergeRuntimeResearchJniLibFolders',
+                                'packageRelease', 'mergeReleaseJniLibFolders'] }
+            .configureEach { dependsOn(runtimeAbi) }
+}
+
+// Inspect the actual artifact: source-set asset exclusions alone are insufficient.
+def verifyDexFreeRelease = tasks.register('verifyDexFreeRelease') {
+    dependsOn 'packageRelease', 'compileReleaseJavaWithJavac'
+    doLast {
+        def apks = fileTree(layout.buildDirectory.dir('outputs/apk/release')).matching { include '*.apk' }.files
+        if (apks.isEmpty()) throw new GradleException('Release APK missing')
+        apks.each { apk ->
+            new java.util.zip.ZipFile(apk).withCloseable { zip ->
+                zip.entries().each { entry ->
+                    if (!entry.directory) {
+                        boolean appDex = entry.name ==~ /classes\d*\.dex/
+                        if (!appDex && (entry.name.endsWith('.dex') || entry.name.endsWith('.apk')))
+                            throw new GradleException('Nested executable in Release: ' + entry.name)
+                        if (!appDex) zip.getInputStream(entry).withCloseable { input ->
+                            def header = input.readNBytes(4)
+                            if (header.length == 4 && new String(header, java.nio.charset.StandardCharsets.US_ASCII) == 'dex\n')
+                                throw new GradleException('DEX disguised as resource: ' + entry.name)
+                        }
+                    }
+                }
+            }
+        }
+        def classes = tasks.named('compileReleaseJavaWithJavac').get().destinationDirectory
+        for (def name : ['McsEntryService', 'SdkCommandDispatcher', 'ProviderPlatform']) {
+            def source = fileTree('src').matching { include '**/' + name + '.java'; exclude 'research/**' }
+            source.each { if (it.text.contains('Class.forName')) throw new GradleException('Reflective command dispatch: ' + name) }
+        }
+        fileTree(classes).matching { include '**/*.class' }.each { compiled ->
+            def pool = new String(compiled.bytes, java.nio.charset.StandardCharsets.ISO_8859_1)
+            for (def banned : ['dalvik/system/DexClassLoader', 'dalvik.system.DexClassLoader',
+                               'InMemoryDexClassLoader', 'AppRegistrationResearchActivity',
+                               'ConnectContractResearchActivity', 'com.tencent.mmkv', 'com/tencent/mmkv']) {
+                if (pool.contains(banned)) throw new GradleException('Original runtime reference: ' + compiled.name + ': ' + banned)
+            }
+        }
+    }
+}
+tasks.matching { it.name == 'assembleRelease' }.configureEach { dependsOn verifyDexFreeRelease }

@@ -1,0 +1,24 @@
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google(); mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url 'https://api.xposed.info/' } }
+            filter { includeGroup 'de.robv.android.xposed' }
+        }
+        exclusiveContent {
+            forRepository { maven { url 'https://registry.tiqian.org/maven/' } }
+            filter { includeGroup 'org.tiqian' }
+        }
+    }
+}
+rootProject.name = 'OppoMcsApkPoc'
+include ':app', ':client-probe'
+include ':stdid-provider', ':openid-provider'
+// Optional REAL Heytap SDK test. Include only when the developer supplies an authorized AAR.
+if (file('real-sdk-probe/libs/heytap-push.aar').exists()) {
+    include ':real-sdk-probe'
+}

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="opush_ground">#EFEFEE</color>
+    <color name="opush_ground_soft">#F4F4F2</color>
+    <color name="opush_surface">#FFFFFF</color>
+    <color name="opush_raised">#F7F7F6</color>
+    <color name="opush_active">#EDEDEC</color>
+    <color name="opush_border">#E4E4E6</color>
+    <color name="opush_rule">#E4E4E6</color>
+    <color name="opush_ink">#1A1A1A</color>
+    <color name="opush_ink_soft">#3A3A3C</color>
+    <color name="opush_muted">#6A6A6F</color>
+    <color name="opush_faint">#9E9E9E</color>
+    <color name="opush_accent">#2B6CF6</color>
+    <color name="opush_accent_soft">#E7EFFF</color>
+    <color name="opush_positive">#12A150</color>
+    <color name="opush_positive_soft">#E2F6EA</color>
+    <color name="opush_negative">#C43C3C</color>
+    <color name="opush_log_clear">@color/opush_negative</color>
+    <color name="opush_negative_soft">#FBE7E7</color>
+    <color name="opush_warning">#B26A00</color>
+    <color name="opush_warning_soft">#FDF0DA</color>
+    <color name="opush_stone_top">#FFFFFF</color>
+    <color name="opush_stone_mid">#FBFBFA</color>
+    <color name="opush_stone_base">#F7F7F6</color>
+    <color name="opush_stone_sunk">#EDEDEC</color>
+    <color name="opush_stone_edge">#10000000</color>
+    <color name="opush_navigation">#FFFFFF</color>
+    <color name="opush_navigation_edge">#14000000</color>
+    <color name="opush_ghost_outline">#C9CBD0</color>
+</resources>

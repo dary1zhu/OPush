@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <permission android:name="com.coloros.mcs.permission.ID_RELAY" android:protectionLevel="signature" />
+    <application
+        android:name=".DiagnosticApplication"
+        android:forceQueryable="true"
+        tools:targetApi="30"
+        android:icon="@mipmap/ic_launcher"
+        android:label="MCS Compatibility Probe"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:theme="@style/Theme.OPlusPush">
+        <meta-data android:name="supportOpenPush" android:value="true" />
+        <meta-data android:name="supportLiquidDownload" android:value="true" />
+        <!-- The SDK requires an exported Binder endpoint. LiquidService verifies Binder UID against the requested package. -->
+        <service android:name=".LiquidService" android:exported="true" tools:ignore="ExportedService">
+            <intent-filter><action android:name="com.mcs.action.LIQUID_SERVICE" /></intent-filter>
+        </service>
+        <receiver android:name=".LiquidActionReceiver" android:exported="false" />
+        <activity android:name=".LiquidActionActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
+        <meta-data android:name="xposedminversion" android:value="82" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+        <!-- IdentifyService delegates to IdentifierProtocol, which validates Binder caller/package ownership. -->
+        <service android:name="com.oplus.stdid.IdentifyService" android:exported="true" tools:ignore="ExportedService">
+            <intent-filter><action android:name="action.com.oplus.stdid.ID_SERVICE" /></intent-filter>
+        </service>
+        <service android:name=".identity.IdentifierRelayService" android:exported="true"
+            android:permission="com.coloros.mcs.permission.ID_RELAY" />
+        <service android:name=".CompatibilityService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started OPPO SDK compatibility endpoint awaiting client requests" />
+        </service>
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".NotificationClickRelayActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".McsEntryService" android:exported="true"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Delivers a short-lived SDK registration callback" />
+            <intent-filter>
+                <action android:name="com.coloros.mcssdk.action.RECEIVE_SDK_MESSAGE" />
+                <action android:name="com.mcs.action.RECEIVE_SDK_MESSAGE" />
+                <action android:name="com.heytap.mcs.action.active" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
