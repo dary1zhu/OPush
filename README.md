@@ -4,7 +4,7 @@
 
 <h1 align="center">OPush</h1>
 
-<p align="center">为非 ColorOS 系统（Android 12 及以上）接入 OPPO / HeyTap 推送，让接入 OPPO Push SDK 的应用接收推送。</p>
+<p align="center">为非 ColorOS 系统接入 OPPO / HeyTap 推送，让接入 O欢太推送的应用接收推送。</p>
 
 <p align="center">
   <a href="https://github.com/walkonbothsides/OPush/releases/latest"><img src="https://img.shields.io/github/v/release/walkonbothsides/OPush?label=Release&amp;color=4285f4" alt="最新版本"></a>
@@ -22,25 +22,26 @@
 </p>
 
 <p align="center">
-  <img src="images/opush-home.png" width="31%" alt="控制台的连接状态与通知统计">
-  <img src="images/opush-apps.png" width="31%" alt="应用注册状态">
-  <img src="images/opush-settings.png" width="31%" alt="推送服务与通知设置">
+  <img src="images/opush-home.png" width="24%" alt="控制台的连接状态与通知统计">
+  <img src="images/opush-apps.png" width="24%" alt="应用注册状态">
+  <img src="images/opush-logs.png" width="24%" alt="运行日志中的长连接与心跳记录">
+  <img src="images/opush-settings.png" width="24%" alt="推送服务与通知设置">
 </p>
 
-## 系统支持说明
+## 支持说明
 
-本项目面向**非 ColorOS** 系统，用于接入 OPPO / HeyTap 推送服务。
+本项目面向**非 ColorOS** 系统，已在 LineageOS/Flyme/OneUI 上经过测试，用于接入 OPPO / HeyTap 推送服务。
 
 > [!IMPORTANT]
-> - **刷入的 ColorOS**：暂不支持本项目。
-> - **OxygenOS**：仅刷入项目内（实验性）的 [`OPush 伪装模块`（Zygisk）](zygisk/README.md) 即可恢复推送。
+> - **ColorOS**：暂不支持本项目。
+> - **OxygenOS**：仅刷入项目内（实验性）的 [`OPush 伪装模块`（Zygisk）](zygisk/README.md) 可启用官方推送。
 
 ## 开始使用
 
 基础推送无需 Root。若要让通知以原应用的名义显示，可在取得 Root 权限后开启通知委托。
 
 1. **登记设备**。安装并打开 OPush，在「状态」页完成设备登记，等待长连接上线。
-2. **注册应用**。打开需要接收推送的应用，让它发起注册。
+2. **注册应用**。打开需要接收推送的应用，让它发起注册。部分应用需要伪装机型，卸载重装等操作。
 3. **确认状态**。回到 OPush 的「应用」页，找到该应用，查看状态是否为「已注册」或「活跃」。
 
 设备登记和应用注册均成功即表示工作正常。
@@ -51,9 +52,7 @@
 | --- | --- |
 | 无法登记设备 / 长连接失败 | 检查去广告模块、`hosts` 或自定义 DNS（如 AdGuard、私人 DNS）是否屏蔽了下方 OPPO Push 相关地址（尤其是 HTTPDNS 域名），如被拦截请加入白名单。 |
 | 应用无法注册 / 列表里找不到应用 | 优先尝试**卸载并重装对应应用**，重新触发注册；同时排查其他模块影响（如**一键隐藏环境模块**、在 **HMA 中隐藏了 OPush** 等）。 |
-| 所有应用都收不到通知 | 在「状态」页确认设备已登记、长连接已上线。 |
-| 只有某个应用收不到通知 | 在「日志」页搜索应用名，查看注册记录和最近的推送记录。 |
-| 有推送记录，但没有显示通知 | 在系统设置中检查 OPush 的通知权限。开启通知委托后，也要检查原应用的通知权限。 |
+| 所有应用都收不到通知 | 在「状态」页确认设备已登记、长连接已上线，可用 Notifyme 进行测试 |
 
 ### 需放行的 OPPO Push 地址
 

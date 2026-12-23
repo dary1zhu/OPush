@@ -10,18 +10,17 @@ final class SmartHeartbeat {
     static final String STATE = "mcs_heartbeat_v1";
     private final android.content.SharedPreferences preferences;
     private final String key;
-    private final boolean intelligent, offScreen;
+    private final boolean wifi;
     private final CnSessionService session;
     private long interval;
 
     SmartHeartbeat(Context context, Network network, boolean wifi) {
         session = context instanceof CnSessionService service ? service : null;
         preferences = context.getSharedPreferences(STATE, Context.MODE_PRIVATE);
-        intelligent = wifi && preferences.getBoolean("heart_beat_intelligent_switch", false);
-        offScreen = intelligent && preferences.getBoolean("offScreenHasIntelligentHeartBeatCloudConfigOpened", false);
+        this.wifi = wifi;
         int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
-        key = !intelligent || network == null || boot < 0 ? null : boot + ":" + network.getNetworkHandle();
-        interval = intelligent ? INITIAL : ORDINARY;
+        key = !wifi || network == null || boot < 0 ? null : boot + ":" + network.getNetworkHandle();
+        interval = INITIAL;
         if (key == null) return;
         try {
             long saved = new JSONObject(preferences.getString(key, "{}")).optLong("interval", INITIAL);
@@ -29,16 +28,16 @@ final class SmartHeartbeat {
         } catch (org.json.JSONException | ClassCastException ignored) { }
     }
 
-    boolean enabled(boolean interactive) {
-        return intelligent && (interactive || offScreen) && (session == null || !session.deepSleeping());
+    boolean enabled() {
+        return wifi && (session == null || !session.deepSleeping());
     }
 
-    long interval(boolean interactive) {
-        return enabled(interactive) ? interval : ORDINARY;
+    long interval() {
+        return enabled() ? interval : ORDINARY;
     }
 
     void timeout(long now) {
-        if (!intelligent || interval == MIN || (session != null && session.deepSleeping())) return;
+        if (!enabled() || interval == MIN) return;
         interval -= STEP;
         if (key == null) return;
         try {

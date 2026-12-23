@@ -142,20 +142,15 @@ public class CnSessionServiceTest {
             assertEquals(state >= 1 && state <= 5, SessionDeepSleep.restricted(state));
     }
 
-    @Test public void deepSleepRequiresOptInAndUnlockClearsOnlyStateFour() {
+    @Test public void deepSleepDefaultsOnAndUnlockClearsOnlyStateFour() {
         Context context = RuntimeEnvironment.getApplication();
         var resolver = context.getContentResolver();
         var calls = new java.util.concurrent.atomic.AtomicInteger();
-        var prefs = context.getSharedPreferences(SmartHeartbeat.STATE, 0);
+        var prefs = context.getSharedPreferences(SessionDeepSleep.STATE, 0);
         prefs.edit().clear().commit();
         android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 4);
         try (var sleep = new SessionDeepSleep(context, calls::incrementAndGet)) {
             sleep.observe();
-            sleep.unlocked();
-            assertEquals(0, calls.get());
-            prefs.edit().putBoolean(SessionDeepSleep.ENABLED, true).commit();
-            sleep.observe();
-            sleep.unlocked();
             sleep.unlocked();
             assertEquals(1, calls.get());
             android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 2);
@@ -166,6 +161,32 @@ public class CnSessionServiceTest {
             sleep.onChange(false);
             sleep.onChange(false);
             assertEquals(2, calls.get());
+        } finally {
+            prefs.edit().clear().commit();
+            android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 0);
+        }
+    }
+
+    @Test public void deepSleepStateFourIsCappedPerLocalDay() {
+        Context context = RuntimeEnvironment.getApplication();
+        var resolver = context.getContentResolver();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var prefs = context.getSharedPreferences(SessionDeepSleep.STATE, 0);
+        prefs.edit().clear().commit();
+        android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 0);
+        try (var sleep = new SessionDeepSleep(context, calls::incrementAndGet)) {
+            sleep.observe();
+            for (int index = 0; index < SessionDeepSleep.MAX_DAILY_ENTRIES; index++) {
+                android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 4);
+                sleep.onChange(false);
+                android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 0);
+                sleep.onChange(false);
+            }
+            assertEquals(SessionDeepSleep.MAX_DAILY_ENTRIES * 2, calls.get());
+            android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 4);
+            sleep.onChange(false);
+            assertEquals(SessionDeepSleep.MAX_DAILY_ENTRIES * 2, calls.get());
+            assertFalse(sleep.active());
         } finally {
             prefs.edit().clear().commit();
             android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 0);

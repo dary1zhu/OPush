@@ -90,4 +90,26 @@ public class ReleaseSetupTest {
         assertTrue(CnSessionService.ready(context));
         assertTrue(context.getSharedPreferences("app_registration_state", 0).getAll().isEmpty());
     }
+
+    @Test public void changingRegionRequiresEnrollmentThroughTheSelectedHttpDns() throws Exception {
+        var context = RuntimeEnvironment.getApplication();
+        var enrollment = context.getSharedPreferences("enrollment_state", 0);
+        enrollment.edit().putString("device_id", "synthetic-own-id")
+                .putString("service_region", "CN").putBoolean("device_enrollment_accepted", true).commit();
+
+        ReleaseSetup.selectRegion(context, ServiceRegion.Selection.CHINA);
+        assertTrue(DeviceEnrollment.accepted(context));
+
+        ReleaseSetup.selectRegion(context, ServiceRegion.Selection.OVERSEAS);
+        assertFalse(DeviceEnrollment.accepted(context));
+        assertFalse(CnSessionService.ready(context));
+        assertEquals("", PushInputs.deviceId(context));
+        assertTrue(enrollment.getBoolean(ServiceRegion.RESET_QUEUE_ON_ENROLLMENT, false));
+        assertEquals("httpdns-push.heytapmobile.com", PushInputs.discovery(context).getHost());
+
+        ReleaseSetup.selectRegion(context, ServiceRegion.Selection.EUROPE);
+        assertEquals("httpdns-euex-push.heytapmobile.com", PushInputs.discovery(context).getHost());
+        ReleaseSetup.selectRegion(context, ServiceRegion.Selection.AUTOMATIC);
+        assertEquals(ServiceRegion.runtime().code, ServiceRegion.current(context).code);
+    }
 }

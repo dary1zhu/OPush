@@ -345,6 +345,9 @@ final class ReleaseSettings {
     private void advanced(ReleaseDashboardState state, LinearLayout content) {
         var advanced = ui.card();
         advanced.setPadding(ui.dp(18), 0, ui.dp(18), 0);
+        advanced.addView(link("推送区域", null, ServiceRegion.selection(activity).label,
+                ui.MUTED, this::chooseRegion), ui.matchWrap());
+        advanced.addView(ui.divider());
         var row = ui.horizontal();
         row.setMinimumHeight(ui.dp(66));
         row.addView(ui.settingTitle("通知委托"));
@@ -399,6 +402,30 @@ final class ReleaseSettings {
 
     void invalidateModel() {
         modelChecked = false;
+    }
+
+    private void chooseRegion() {
+        var choices = ServiceRegion.Selection.values();
+        String[] labels = new String[choices.length];
+        for (int index = 0; index < choices.length; index++) labels[index] = choices[index].label;
+        var dialog = new android.app.AlertDialog.Builder(activity)
+                .setTitle("推送区域")
+                .setSingleChoiceItems(labels, ServiceRegion.selection(activity).ordinal(), null)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    try {
+                        ReleaseSetup.selectRegion(activity, choices[dialog.getListView().getCheckedItemPosition()]);
+                        dialog.dismiss();
+                        host.render();
+                    } catch (IllegalStateException failure) {
+                        host.toast("SETUP_RUNNING".equals(failure.getMessage())
+                                ? "正在登记设备，请稍后再试" : "无法保存推送区域");
+                    }
+                }));
+        dialog.show();
     }
 
     private void loadModel(ZygiskTargetManager.Model requested) {

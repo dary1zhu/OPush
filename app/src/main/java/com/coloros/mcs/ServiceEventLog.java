@@ -10,6 +10,7 @@ import java.util.Locale;
 /** Fixed events plus bounded, opt-in metadata for received push messages. */
 final class ServiceEventLog {
     static final String STATE = "service_event_log";
+    private static final String LOG_VERSION = "version_code";
     static final String SETTINGS = "service_event_log_settings";
     static final String OPTION_MESSAGE_BODY = "message_body";
     static final String OPTION_AUTH_INPUTS = "auth_inputs";
@@ -555,8 +556,14 @@ final class ServiceEventLog {
         return safe(value, max);
     }
 
+    static synchronized void clearOnUpgrade(Context context) {
+        var state = context.getSharedPreferences(STATE, Context.MODE_PRIVATE);
+        if (state.getInt(LOG_VERSION, 0) != BuildConfig.VERSION_CODE) clear(context);
+    }
+
     static synchronized void clear(Context context) {
-        context.getSharedPreferences(STATE, Context.MODE_PRIVATE).edit().clear().apply();
         DiagnosticLog.clear(context);
+        context.getSharedPreferences(STATE, Context.MODE_PRIVATE).edit().clear()
+                .putInt(LOG_VERSION, BuildConfig.VERSION_CODE).apply();
     }
 }

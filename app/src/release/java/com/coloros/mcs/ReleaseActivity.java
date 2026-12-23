@@ -776,7 +776,7 @@ public final class ReleaseActivity extends Activity {
     private String setupDescription(ReleaseDashboardState state) {
         return switch (state.setupStatus) {
             case "VALIDATING", "CHECKING_PROTOCOL" -> "正在检查本机配置和协议输入。";
-            case "ENROLLING_CN" -> "正在完成 CN 设备登记，请保持界面打开。";
+            case "ENROLLING_CN" -> "正在完成设备登记，请保持界面打开。";
             case "SETUP_FAILED", "OPEN_APP_REQUIRED" -> setupFailureDescription(state.setupFailure);
             case "SETUP_COMPLETE" -> "配置已完成，正在恢复连接。";
             default -> "首次使用需要完成设备登记";

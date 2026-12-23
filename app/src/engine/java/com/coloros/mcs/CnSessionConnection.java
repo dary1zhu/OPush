@@ -85,8 +85,8 @@ final class CnSessionConnection {
         boolean retryable = false;
         var heartbeat = sustained ? new SmartHeartbeat(context, networkBefore, wifi) : null;
         var power = context.getSystemService(android.os.PowerManager.class);
-        boolean intelligent = sustained && heartbeat.enabled(power.isInteractive());
-        long heartbeatInterval = sustained ? heartbeat.interval(power.isInteractive()) : CnSessionConfig.PING_INTERVAL_MS;
+        boolean intelligent = sustained && heartbeat.enabled();
+        long heartbeatInterval = sustained ? heartbeat.interval() : CnSessionConfig.PING_INTERVAL_MS;
         long pingLateness = 0;
         long pingFlushedAt = 0, pingWriteMs = 0;
         String pingKind = "";
@@ -158,9 +158,8 @@ final class CnSessionConnection {
                         long now = SystemClock.elapsedRealtime();
                         boolean outstanding = pingWrites != pingResponses;
                         if (sustained && !outstanding && !initialPing) {
-                            boolean interactive = power.isInteractive();
-                            intelligent = heartbeat.enabled(interactive);
-                            heartbeatInterval = heartbeat.interval(interactive);
+                            intelligent = heartbeat.enabled();
+                            heartbeatInterval = heartbeat.interval();
                             nextPing = lastActivity + heartbeatInterval;
                         }
                         boolean manualPing = !outstanding && control.takePing();

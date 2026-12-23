@@ -10,6 +10,30 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 32)
 public class ServiceEventLogTest {
+    @Test public void upgradeClearsLegacyAndPreviousLogsOnceAndKeepsSettings() {
+        var context = RuntimeEnvironment.getApplication();
+        var state = context.getSharedPreferences(ServiceEventLog.STATE, 0);
+        var settings = context.getSharedPreferences(ServiceEventLog.SETTINGS, 0);
+        settings.edit().putBoolean(ServiceEventLog.OPTION_MESSAGE_BODY, true).commit();
+        state.edit().clear().commit();
+        ServiceEventLog.record(context, "SESSION_CONNECTED");
+        assertFalse(DiagnosticLog.history(context).isEmpty());
+        ServiceEventLog.clearOnUpgrade(context);
+        assertTrue(ServiceEventLog.read(context).isEmpty());
+        assertTrue(DiagnosticLog.history(context).isEmpty());
+
+        ServiceEventLog.record(context, "SESSION_CONNECTED");
+        ServiceEventLog.clearOnUpgrade(context);
+        assertTrue(ServiceEventLog.read(context).contains("SESSION_CONNECTED"));
+        assertFalse(DiagnosticLog.history(context).isEmpty());
+
+        state.edit().putInt("version_code", BuildConfig.VERSION_CODE - 1).commit();
+        ServiceEventLog.clearOnUpgrade(context);
+        assertTrue(ServiceEventLog.read(context).isEmpty());
+        assertTrue(DiagnosticLog.history(context).isEmpty());
+        assertTrue(settings.getBoolean(ServiceEventLog.OPTION_MESSAGE_BODY, false));
+    }
+
     @Test public void readRemovesOnlyLeadingIndentationFromStoredEvents() {
         var context = RuntimeEnvironment.getApplication();
         var state = context.getSharedPreferences(ServiceEventLog.STATE, 0);

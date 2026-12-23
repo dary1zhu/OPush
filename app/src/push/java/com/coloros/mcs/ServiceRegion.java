@@ -8,8 +8,23 @@ import java.util.Set;
 final class ServiceRegion {
     enum Family { CN, OVERSEAS, EUROPE }
 
+    enum Selection {
+        AUTOMATIC("自动", ""), CHINA("中国大陆", "CN"),
+        OVERSEAS("海外", "OTHER"), EUROPE("欧洲", "EUEX");
+
+        final String label;
+        final String code;
+
+        Selection(String label, String code) {
+            this.label = label;
+            this.code = code;
+        }
+    }
+
     private static final String REGION_STATE = "enrollment_state";
     private static final String REGION_KEY = "service_region";
+    private static final String SELECTION_KEY = "region_selection";
+    static final String RESET_QUEUE_ON_ENROLLMENT = "reset_queue_on_enrollment";
     private static final Set<String> EUROPE_CODES = Set.of(
             "FR", "DE", "IT", "ES", "NL", "PL", "BE", "TR", "GB", "EUEX");
 
@@ -68,9 +83,36 @@ final class ServiceRegion {
     }
 
     static ServiceRegion current(Context context) {
+        Selection selected = selection(context);
+        if (selected != Selection.AUTOMATIC) return resolve(selected.code);
         var state = context.getSharedPreferences(REGION_STATE, Context.MODE_PRIVATE);
         String stored = state.getString(REGION_KEY, "");
         return stored.isEmpty() ? runtime() : resolve(stored);
+    }
+
+    static Selection selection(Context context) {
+        var state = context.getSharedPreferences(REGION_STATE, Context.MODE_PRIVATE);
+        String code = state.getString(SELECTION_KEY, "");
+        for (Selection selected : Selection.values()) {
+            if (selected.code.equals(code)) return selected;
+        }
+        return Selection.AUTOMATIC;
+    }
+
+    static boolean select(Context context, Selection selected) {
+        if (selection(context) == selected) return false;
+        var state = context.getSharedPreferences(REGION_STATE, Context.MODE_PRIVATE);
+        ServiceRegion target = selected == Selection.AUTOMATIC ? runtime() : resolve(selected.code);
+        boolean changed = !current(context).code.equals(target.code);
+        var edit = state.edit().putString(SELECTION_KEY, selected.code);
+        if (changed) {
+            if (!state.getString("device_id", "").isEmpty()) {
+                edit.putBoolean(RESET_QUEUE_ON_ENROLLMENT, true);
+            }
+            edit.remove(REGION_KEY).remove("device_id").remove("device_enrollment_accepted");
+        }
+        if (!edit.commit()) throw new IllegalStateException("ENROLLMENT_STATE");
+        return changed;
     }
 
     static void remember(Context context, ServiceRegion region) {
@@ -80,7 +122,7 @@ final class ServiceRegion {
 
     static void backfill(Context context) {
         var state = context.getSharedPreferences(REGION_STATE, Context.MODE_PRIVATE);
-        if (state.getString(REGION_KEY, "").isEmpty()) remember(context, runtime());
+        if (state.getString(REGION_KEY, "").isEmpty()) remember(context, current(context));
     }
 
     String displayName() {

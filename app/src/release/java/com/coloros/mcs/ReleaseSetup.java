@@ -10,6 +10,17 @@ final class ReleaseSetup {
     private static final AtomicBoolean running = new AtomicBoolean();
     private interface Operation { void run(Context context) throws Exception; }
 
+    static void selectRegion(Context context, ServiceRegion.Selection selection) {
+        if (!running.compareAndSet(false, true)) throw new IllegalStateException("SETUP_RUNNING");
+        try {
+            if (!ServiceRegion.select(context, selection)) return;
+            context.stopService(new Intent(context, CnSessionService.class));
+            status(context, "SETUP_REQUIRED");
+        } finally {
+            running.set(false);
+        }
+    }
+
     // Sync persistence is intentional: state must survive a process exit before proceeding.
     @android.annotation.SuppressLint("ApplySharedPref")
     static void configure(Context context) {

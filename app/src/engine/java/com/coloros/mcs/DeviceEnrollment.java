@@ -66,12 +66,19 @@ final class DeviceEnrollment {
                 result = "DEVICE_RESPONSE_NOT_ACCEPTED";
                 reason = status >= 200 && status < 300 && serverCode == 0 ? "DEVICE_ID_MISSING" : result;
             }
-            else if (!context.getSharedPreferences("enrollment_state", 0).edit()
-                    .putString("device_id", response.deviceId)
-                    .putString("service_region", region.code)
-                    .putBoolean("device_enrollment_accepted", true).commit())
-                throw new IllegalStateException("ENROLLMENT_STATE");
-            else result = "DEVICE_ENROLLMENT_ACCEPTED";
+            else {
+                var state = context.getSharedPreferences("enrollment_state", 0);
+                if (state.getBoolean(ServiceRegion.RESET_QUEUE_ON_ENROLLMENT, false)) {
+                    CnNotificationReceipt.resetQueue(context, -1);
+                    CnSessionService.clearMessageFailure(context);
+                }
+                if (!state.edit().putString("device_id", response.deviceId)
+                        .putString("service_region", region.code)
+                        .putBoolean("device_enrollment_accepted", true)
+                        .remove(ServiceRegion.RESET_QUEUE_ON_ENROLLMENT).commit())
+                    throw new IllegalStateException("ENROLLMENT_STATE");
+                result = "DEVICE_ENROLLMENT_ACCEPTED";
+            }
         } catch (Exception | LinkageError error) {
             var detail = SetupFailure.fromException(stage, error);
             failure = detail.type();
