@@ -81,39 +81,64 @@ fn pre_specialize(
 ) {
     // spoof=off (cut-only installs) keeps only the MCS marker prop so the
     // manager can still detect zygisk presence; all profile spoofing is off.
-    let should_hook = package_name == MCS_PACKAGE_NAME
-        || (config::spoof_enabled() && query_should_hook(&mut api, package_name, process_name));
-
-    if should_hook {
-        info!("spoof OPlus props for pkg={package_name} process={process_name}");
-
-        let props = config::get_properties_for_package(package_name);
-
-        if !props.build_properties.is_empty() || !props.build_version_properties.is_empty() {
-            hook::hook_build(env, props.build_properties, props.build_version_properties);
-        }
-
-        if !props.system_properties.is_empty() {
-            let unowned = unsafe { EnvUnowned::from_raw(env.get_raw()) };
-            hook::hook_system_properties(&mut api, unowned, props.system_properties);
+    let response = if package_name == MCS_PACKAGE_NAME {
+        protocol::QueryResponse::Hook {
+            observe: false,
+            props: config::OwnedSpoofProps::from_static(config::mcs_marker_props()),
         }
     } else {
-        api.set_option(ZygiskOption::DlCloseModuleLibrary);
-    }
-}
+        query_hook_config(&mut api, package_name, process_name)
+    };
 
-fn query_should_hook(api: &mut ZygiskApi<'_, V4>, package_name: &str, process_name: &str) -> bool {
-    let result = api.with_companion(|stream| send_query(stream, package_name, process_name));
-    match result {
-        Ok(should_hook) => should_hook,
-        Err(err) => {
-            error!("companion unavailable: {err:?}");
-            false
+    match response {
+        protocol::QueryResponse::Hook { observe, props } => {
+            info!(
+                "spoof OPlus props for pkg={package_name} process={process_name} observe={observe} sys={} build={} ver={}",
+                props.system_properties.len(),
+                props.build_properties.len(),
+                props.build_version_properties.len()
+            );
+            let props = props.leak();
+
+            if !props.build_properties.is_empty() || !props.build_version_properties.is_empty() {
+                hook::hook_build(env, props.build_properties, props.build_version_properties);
+            }
+
+            if !props.system_properties.is_empty() {
+                let unowned = unsafe { EnvUnowned::from_raw(env.get_raw()) };
+                hook::hook_system_properties(
+                    &mut api,
+                    unowned,
+                    props.system_properties,
+                    observe,
+                );
+            }
+        }
+        protocol::QueryResponse::Skip => {
+            api.set_option(ZygiskOption::DlCloseModuleLibrary);
         }
     }
 }
 
-fn send_query(stream: &mut UnixStream, package_name: &str, process_name: &str) -> bool {
+fn query_hook_config(
+    api: &mut ZygiskApi<'_, V4>,
+    package_name: &str,
+    process_name: &str,
+) -> protocol::QueryResponse {
+    match api.with_companion(|stream| send_query(stream, package_name, process_name)) {
+        Ok(response) => response,
+        Err(err) => {
+            error!("companion unavailable: {err:?}");
+            protocol::QueryResponse::Skip
+        }
+    }
+}
+
+fn send_query(
+    stream: &mut UnixStream,
+    package_name: &str,
+    process_name: &str,
+) -> protocol::QueryResponse {
     if let Err(err) = protocol::configure(stream).and_then(|_| {
         protocol::write_frame(
             stream,
@@ -122,7 +147,7 @@ fn send_query(stream: &mut UnixStream, package_name: &str, process_name: &str) -
         )
     }) {
         error!("send companion query failed: {err}");
-        return false;
+        return protocol::QueryResponse::Skip;
     }
     match protocol::read_frame(stream).and_then(|(kind, payload)| {
         if kind != protocol::RESPONSE {
@@ -133,10 +158,10 @@ fn send_query(stream: &mut UnixStream, package_name: &str, process_name: &str) -
         }
         protocol::decode_response(&payload)
     }) {
-        Ok(result) => result,
+        Ok(response) => response,
         Err(err) => {
             error!("read companion response failed: {err}");
-            false
+            protocol::QueryResponse::Skip
         }
     }
 }
