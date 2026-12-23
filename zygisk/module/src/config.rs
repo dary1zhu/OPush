@@ -1,8 +1,7 @@
 use std::fs;
-use std::sync::OnceLock;
+use std::io;
 
 pub const CONFIG_PATH: &str = "/data/adb/opush_zygisk/app.conf";
-
 pub const DEVICE_CONFIG_PATH: &str = "/data/adb/opush_zygisk/device.conf";
 
 pub const MCS_PACKAGE_NAME: &str = "com.coloros.mcs";
@@ -16,20 +15,90 @@ pub enum Profile {
     Os4,
 }
 
-/// Active profile from `profile=` in app.conf. The module ships for OPlus
-/// devices, so `oplus` is the default and the MIUI profiles stay available only
-/// for explicit opt-in.
-pub fn profile() -> Profile {
-    let content = fs::read_to_string(CONFIG_PATH).unwrap_or_default();
-    parse_profile(&content)
+#[derive(Clone, Copy)]
+pub struct SpoofProps<'a> {
+    pub system_properties: &'a [(&'a str, &'a str)],
+    pub build_properties: &'a [(&'a str, &'a str)],
+    pub build_version_properties: &'a [(&'a str, &'a str)],
 }
 
-fn parse_profile(content: &str) -> Profile {
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OwnedSpoofProps {
+    pub system_properties: Vec<(String, String)>,
+    pub build_properties: Vec<(String, String)>,
+    pub build_version_properties: Vec<(String, String)>,
+}
+
+impl OwnedSpoofProps {
+    pub fn from_static(props: SpoofProps<'_>) -> Self {
+        let copy = |slice: &[(&str, &str)]| -> Vec<(String, String)> {
+            slice
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        Self {
+            system_properties: copy(props.system_properties),
+            build_properties: copy(props.build_properties),
+            build_version_properties: copy(props.build_version_properties),
+        }
+    }
+
+    /// Leak into `'static` once inside the forked app process, never in companion.
+    pub fn leak(self) -> SpoofProps<'static> {
+        let leak_slice = |items: Vec<(String, String)>| -> &'static [(&'static str, &'static str)] {
+            let pairs: Vec<(&'static str, &'static str)> = items
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        Box::leak(k.into_boxed_str()) as &'static str,
+                        Box::leak(v.into_boxed_str()) as &'static str,
+                    )
+                })
+                .collect();
+            Box::leak(pairs.into_boxed_slice())
+        };
+        SpoofProps {
+            system_properties: leak_slice(self.system_properties),
+            build_properties: leak_slice(self.build_properties),
+            build_version_properties: leak_slice(self.build_version_properties),
+        }
+    }
+}
+
+pub fn mcs_marker_props() -> SpoofProps<'static> {
+    SpoofProps {
+        system_properties: &[("opush.zygisk.enabled", "true")],
+        build_properties: &[],
+        build_version_properties: &[],
+    }
+}
+
+pub fn heytap_region_props() -> SpoofProps<'static> {
+    SpoofProps {
+        system_properties: &[
+            ("ro.vendor.oplus.regionmark", "CN"),
+            ("ro.oplus.regionmark", "CN"),
+        ],
+        build_properties: &[],
+        build_version_properties: &[],
+    }
+}
+
+/// Parse `profile=` from app.conf content. Defaults to `oplus`.
+pub fn parse_profile(content: &str) -> Profile {
     content
         .lines()
         .find_map(|line| {
-            let value = line.trim().strip_prefix("profile=")?.trim();
-            Some(match value {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (key, value) = line.split_once('=')?;
+            if !key.trim().eq_ignore_ascii_case("profile") {
+                return None;
+            }
+            Some(match value.trim().to_ascii_lowercase().as_str() {
                 "find_n6" => Profile::FindN6,
                 "miui14" => Profile::Miui14,
                 "os4" => Profile::Os4,
@@ -39,36 +108,44 @@ fn parse_profile(content: &str) -> Profile {
         .unwrap_or(Profile::Oplus)
 }
 
-pub fn observe_enabled() -> bool {
-    fs::read_to_string(CONFIG_PATH)
-        .ok()
-        .and_then(|content| {
-            content
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("observe=")?.parse().ok())
+pub fn parse_observe_enabled(content: &str) -> bool {
+    content
+        .lines()
+        .find_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (key, value) = line.split_once('=')?;
+            if !key.trim().eq_ignore_ascii_case("observe") {
+                return None;
+            }
+            value.trim().to_ascii_lowercase().parse().ok()
         })
         .unwrap_or(false)
 }
 
-/// Master switch for device/build spoofing, read from the `spoof=` line in
+/// Master switch for device/build spoofing, parsed from the `spoof=` line in
 /// app.conf. The installer writes off for cut-only installs. Defaults to on;
 /// the framework marker prop (opush.zygisk.enabled) is not affected by this.
-pub fn spoof_enabled() -> bool {
-    fs::read_to_string(CONFIG_PATH)
-        .unwrap_or_default()
+pub fn parse_spoof_enabled(content: &str) -> bool {
+    content
         .lines()
         .find_map(|line| {
-            let value = line.trim().strip_prefix("spoof=")?.trim().to_owned();
-            Some(matches!(value.as_str(), "on" | "true" | "1"))
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (key, value) = line.split_once('=')?;
+            if !key.trim().eq_ignore_ascii_case("spoof") {
+                return None;
+            }
+            Some(matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "on" | "true" | "1"
+            ))
         })
         .unwrap_or(true)
-}
-
-#[derive(Clone, Copy)]
-pub struct SpoofProps<'a> {
-    pub system_properties: &'a [(&'a str, &'a str)],
-    pub build_properties: &'a [(&'a str, &'a str)],
-    pub build_version_properties: &'a [(&'a str, &'a str)],
 }
 
 /// Default spoof set for OPlus (OPPO / OnePlus / realme) CN devices.
@@ -110,6 +187,39 @@ pub const OPLUS_SPOOF_PROPS: SpoofProps<'static> = SpoofProps {
         ("MODEL", "PLK110"),
         ("DEVICE", "OP60FFL1"),
         ("PRODUCT", "PLK110"),
+    ],
+    build_version_properties: &[],
+};
+
+/// Default spoof set for OPPO Find N6 (PLP110 / ColorOS 16.1 CN).
+pub const FIND_N6_SPOOF_PROPS: SpoofProps<'static> = SpoofProps {
+    system_properties: &[
+        ("ro.build.version.opporom", "V16.1.0"),
+        ("ro.build.version.oplusrom", "V16.1.0"),
+        ("ro.build.display.id", "PLP110_16.0.9.400(CN01)"),
+        ("ro.build.version.ota", "PLP110_11.A.39_0390_202606250856"),
+        ("ro.oplus.pipeline.region", "CN"),
+        ("ro.oplus.regionmark", "CN"),
+        ("ro.oppo.regionmark", "CN"),
+        ("ro.vendor.oplus.regionmark", "CN"),
+        ("ro.oplus.image.my_region.type", "CN_all"),
+        ("persist.sys.oppo.region", "CN"),
+        ("ro.product.brand", "OPPO"),
+        ("ro.product.manufacturer", "OPPO"),
+        ("ro.product.model", "PLP110"),
+        ("ro.product.name", "PLP110"),
+        ("ro.product.device", "OP61A9L1"),
+        // Not present in the extracted partitions; kept for region-aware apps.
+        ("persist.sys.oppo.regionrise", "1"),
+        ("ro.oppo.screen.heteromorphism", "0"),
+    ],
+    build_properties: &[
+        ("BRAND", "OPPO"),
+        ("MANUFACTURER", "OPPO"),
+        ("MODEL", "PLP110"),
+        ("DEVICE", "OP61A9L1"),
+        ("PRODUCT", "PLP110"),
+        ("DISPLAY", "PLP110_16.0.9.400(CN01)"),
     ],
     build_version_properties: &[],
 };
@@ -244,7 +354,7 @@ impl PropSet {
 
 /// Parsed device.conf: explicit overrides on top of the selected profile plus
 /// optional per-package patches.
-struct DeviceConfig {
+pub struct DeviceConfig {
     global: PropSet,
     packages: Vec<(String, PropSet)>,
 }
@@ -266,22 +376,17 @@ enum Section {
     PackageBuildVersion(usize),
 }
 
-/// Load and cache device.conf. Returns `None` when the file is missing,
-/// unreadable, or yields no usable properties so callers fall back to
-/// the selected profile. Parsed once per process; cached for later hooks.
-fn device_config() -> Option<&'static DeviceConfig> {
-    static CONFIG: OnceLock<Option<DeviceConfig>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let content = fs::read_to_string(DEVICE_CONFIG_PATH).ok()?;
+/// Load device.conf from disk on demand (called by the root companion so
+/// updates take effect on the next target app cold start without rebooting).
+pub fn load_device_config() -> io::Result<Option<DeviceConfig>> {
+    match fs::read_to_string(DEVICE_CONFIG_PATH) {
+        Ok(content) => {
             let parsed = parse_device_config(&content);
-            if parsed.is_empty() {
-                None
-            } else {
-                Some(parsed)
-            }
-        })
-        .as_ref()
+            Ok((!parsed.is_empty()).then_some(parsed))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 fn parse_device_config(content: &str) -> DeviceConfig {
@@ -370,46 +475,53 @@ fn upsert(target: &mut Vec<(String, String)>, key: &str, value: &str) {
     }
 }
 
-/// Merge a global section with an optional per-package patch (patch keys win,
-/// global keys are inherited) and leak the result to `'static`. The leak is
-/// bounded: `get_properties_for_package` runs once per app process.
-fn merge_section(
-    base: &'static [(&'static str, &'static str)],
-    global: &'static [(String, String)],
-    patch: Option<&'static [(String, String)]>,
+/// Identifies stock OnePlus 15 (PLK110) fields shipped in default device.conf
+/// so existing installs keep working when switched to `profile=find_n6`.
+fn is_stock_oplus_identity(key: &str, value: &str) -> bool {
+    matches!(
+        (key, value),
+        (
+            "ro.product.brand" | "ro.product.manufacturer" | "BRAND" | "MANUFACTURER",
+            "OnePlus"
+        ) | (
+            "ro.product.model" | "ro.product.name" | "MODEL" | "PRODUCT",
+            "PLK110"
+        ) | ("ro.product.device" | "DEVICE", "OP60FFL1")
+    ) || (matches!(key, "ro.build.display.id" | "ro.build.version.ota" | "DISPLAY")
+        && value.starts_with("PLK110_"))
+}
+
+/// Merge a profile base with global device.conf overrides and an optional
+/// per-package patch (patch wins over global, global wins over profile base).
+/// Under `FindN6`, unmodified stock PLK110 identity entries in the global
+/// section are skipped so upgraded default configs don't shadow Find N6.
+fn merge_section_owned(
+    mut base: Vec<(String, String)>,
+    global: &[(String, String)],
+    patch: Option<&[(String, String)]>,
     profile: Profile,
-) -> &'static [(&'static str, &'static str)] {
-    let mut out = base.to_vec();
-    fn apply(out: &mut Vec<(&'static str, &'static str)>, overrides: &'static [(String, String)]) {
+) -> Vec<(String, String)> {
+    fn apply(
+        out: &mut Vec<(String, String)>,
+        overrides: &[(String, String)],
+        skip_stock_oplus: bool,
+    ) {
         for (key, value) in overrides {
-            if let Some(slot) = out.iter_mut().find(|(name, _)| *name == key.as_str()) {
-                slot.1 = value.as_str();
+            if skip_stock_oplus && is_stock_oplus_identity(key, value) {
+                continue;
+            }
+            if let Some(slot) = out.iter_mut().find(|(name, _)| name == key) {
+                slot.1 = value.clone();
             } else {
-                out.push((key.as_str(), value.as_str()));
+                out.push((key.clone(), value.clone()));
             }
         }
     }
-    apply(&mut out, global);
-    if profile == Profile::FindN6 {
-        out.retain_mut(|(key, value)| {
-            match *key {
-                "ro.product.brand" | "ro.product.manufacturer" | "BRAND" | "MANUFACTURER" => {
-                    *value = "OPPO"
-                }
-                "ro.product.model" | "ro.product.name" | "MODEL" | "PRODUCT" => *value = "PLP110",
-                "ro.product.device" | "DEVICE" => return *value != "OP60FFL1",
-                "ro.build.display.id" | "ro.build.version.ota" | "DISPLAY" => {
-                    return !value.starts_with("PLK110_")
-                }
-                _ => {}
-            }
-            true
-        });
-    }
+    apply(&mut base, global, profile == Profile::FindN6);
     if let Some(overrides) = patch {
-        apply(&mut out, overrides);
+        apply(&mut base, overrides, false);
     }
-    Box::leak(out.into_boxed_slice())
+    base
 }
 
 pub fn use_heytap_region(packages: &str) -> bool {
@@ -424,141 +536,138 @@ pub fn use_heytap_region(packages: &str) -> bool {
     heytap_installed
 }
 
-pub fn get_properties_for_package(pkg: &str) -> SpoofProps<'static> {
-    resolve_properties(pkg, profile(), device_config())
-}
-
-fn resolve_properties(
+pub fn resolve_properties_owned(
     pkg: &str,
     profile: Profile,
-    config: Option<&'static DeviceConfig>,
-) -> SpoofProps<'static> {
+    config: Option<&DeviceConfig>,
+) -> OwnedSpoofProps {
     if pkg == MCS_PACKAGE_NAME {
-        return SpoofProps {
-            system_properties: &[("opush.zygisk.enabled", "true")],
-            build_properties: &[],
-            build_version_properties: &[],
-        };
+        return OwnedSpoofProps::from_static(mcs_marker_props());
     }
     if pkg == HEYTAP_MCS_PACKAGE_NAME {
-        return SpoofProps {
-            system_properties: &[
-                ("ro.vendor.oplus.regionmark", "CN"),
-                ("ro.oplus.regionmark", "CN"),
-            ],
-            build_properties: &[],
-            build_version_properties: &[],
-        };
+        return OwnedSpoofProps::from_static(heytap_region_props());
     }
-    let base = profile_defaults(profile);
-    if config.is_none() && profile != Profile::FindN6 {
+    let base = profile_defaults_owned(profile);
+    let Some(config) = config else {
         return base;
-    }
+    };
 
     let patch = config
-        .and_then(|config| config.packages.iter().find(|(name, _)| name == pkg))
+        .packages
+        .iter()
+        .find(|(name, _)| name == pkg)
         .map(|(_, set)| set);
 
-    SpoofProps {
-        system_properties: merge_section(
+    OwnedSpoofProps {
+        system_properties: merge_section_owned(
             base.system_properties,
-            config.map_or(&[], |config| config.global.system.as_slice()),
+            config.global.system.as_slice(),
             patch.map(|p| p.system.as_slice()),
             profile,
         ),
-        build_properties: merge_section(
+        build_properties: merge_section_owned(
             base.build_properties,
-            config.map_or(&[], |config| config.global.build.as_slice()),
+            config.global.build.as_slice(),
             patch.map(|p| p.build.as_slice()),
             profile,
         ),
-        build_version_properties: merge_section(
+        build_version_properties: merge_section_owned(
             base.build_version_properties,
-            config.map_or(&[], |config| config.global.build_version.as_slice()),
+            config.global.build_version.as_slice(),
             patch.map(|p| p.build_version.as_slice()),
             profile,
         ),
     }
 }
 
-fn profile_defaults(profile: Profile) -> SpoofProps<'static> {
+fn profile_defaults_owned(profile: Profile) -> OwnedSpoofProps {
     match profile {
-        Profile::Oplus | Profile::FindN6 => return OPLUS_SPOOF_PROPS,
-        Profile::Miui14 => return DEFAULT_SPOOF_PROPS,
+        Profile::Oplus => return OwnedSpoofProps::from_static(OPLUS_SPOOF_PROPS),
+        Profile::FindN6 => return OwnedSpoofProps::from_static(FIND_N6_SPOOF_PROPS),
+        Profile::Miui14 => return OwnedSpoofProps::from_static(DEFAULT_SPOOF_PROPS),
         Profile::Os4 => {}
     }
-    let mut system = DEFAULT_SPOOF_PROPS.system_properties.to_vec();
-    let mut build = DEFAULT_SPOOF_PROPS.build_properties.to_vec();
-    let mut version = DEFAULT_SPOOF_PROPS.build_version_properties.to_vec();
-    let set = |items: &mut Vec<(&'static str, &'static str)>, key, value| {
-        if let Some(item) = items.iter_mut().find(|(name, _)| *name == key) {
-            item.1 = value;
+    let mut props = OwnedSpoofProps::from_static(DEFAULT_SPOOF_PROPS);
+    let set = |items: &mut Vec<(String, String)>, key: &str, value: &str| {
+        if let Some(item) = items.iter_mut().find(|(name, _)| name == key) {
+            item.1 = value.to_owned();
         } else {
-            items.push((key, value));
+            items.push((key.to_owned(), value.to_owned()));
         }
     };
-    match profile {
-        Profile::Os4 => {
-            set(&mut system, "ro.product.model", "25113PN0EC");
-            set(&mut system, "ro.product.device", "pudding");
-            set(&mut system, "ro.product.name", "pudding");
-            set(&mut system, "ro.product.board", "canoe");
-            set(&mut system, "ro.product.marketname", "Xiaomi 17");
-            set(&mut system, "ro.product.cpu.abi2", "");
-            set(&mut system, "ro.product.cpu.abilist", "arm64-v8a");
-            set(&mut system, "ro.product.cpu.abilist32", "");
-            set(&mut system, "ro.miui.ui.version.name", "V816");
-            set(&mut system, "ro.miui.ui.version.code", "816");
-            set(&mut system, "ro.miui.version.code_time", "");
-            set(&mut system, "ro.miui.cust_device", "pudding");
-            set(&mut system, "ro.miui.cust_variant", "cn_chinatelecom");
-            set(&mut system, "ro.miui.cust_hardware", "V1");
-            set(&mut system, "ro.product.mod_device", "pudding");
-            set(&mut system, "ro.build.display.id", "CP2A.260605.016");
-            set(&mut system, "ro.build.id", "CP2A.260605.016");
-            set(
-                &mut system,
-                "ro.build.version.incremental",
-                "OS4.0.0.9.XPCCNXM",
-            );
-            set(&mut system, "ro.build.version.release", "17");
-            set(&mut system, "ro.build.version.sdk", "37");
-            set(&mut system, "ro.build.version.security_patch", "2026-08-01");
-            set(
-                &mut system,
-                "ro.build.description",
-                "pudding-user 17 CP2A.260605.016 OS4.0.0.9.XPCCNXM release-keys",
-            );
-            set(&mut system, "ro.build.product", "pudding");
-            set(
-                &mut system,
-                "ro.build.fingerprint",
-                "Xiaomi/pudding/pudding:17/CP2A.260605.016/OS4.0.0.9.XPCCNXM:user/release-keys",
-            );
-            set(&mut build, "BOARD", "canoe");
-            set(&mut build, "MODEL", "25113PN0EC");
-            set(&mut build, "DEVICE", "pudding");
-            set(&mut build, "PRODUCT", "pudding");
-            set(&mut build, "DISPLAY", "CP2A.260605.016");
-            set(&mut build, "CPU_ABI2", "");
-            set(
-                &mut build,
-                "FINGERPRINT",
-                "Xiaomi/pudding/pudding:17/CP2A.260605.016/OS4.0.0.9.XPCCNXM:user/release-keys",
-            );
-            set(&mut build, "ID", "CP2A.260605.016");
-            set(&mut version, "INCREMENTAL", "OS4.0.0.9.XPCCNXM");
-            set(&mut version, "RELEASE", "17");
-            set(&mut version, "SDK", "37");
-            set(&mut version, "SECURITY_PATCH", "2026-08-01");
-        }
-        Profile::Oplus | Profile::FindN6 | Profile::Miui14 => unreachable!(),
-    }
-    SpoofProps {
-        system_properties: Box::leak(system.into_boxed_slice()),
-        build_properties: Box::leak(build.into_boxed_slice()),
-        build_version_properties: Box::leak(version.into_boxed_slice()),
-    }
+    set(&mut props.system_properties, "ro.product.model", "25113PN0EC");
+    set(&mut props.system_properties, "ro.product.device", "pudding");
+    set(&mut props.system_properties, "ro.product.name", "pudding");
+    set(&mut props.system_properties, "ro.product.board", "canoe");
+    set(&mut props.system_properties, "ro.product.marketname", "Xiaomi 17");
+    set(&mut props.system_properties, "ro.product.cpu.abi2", "");
+    set(&mut props.system_properties, "ro.product.cpu.abilist", "arm64-v8a");
+    set(&mut props.system_properties, "ro.product.cpu.abilist32", "");
+    set(&mut props.system_properties, "ro.miui.ui.version.name", "V816");
+    set(&mut props.system_properties, "ro.miui.ui.version.code", "816");
+    set(&mut props.system_properties, "ro.miui.version.code_time", "");
+    set(&mut props.system_properties, "ro.miui.cust_device", "pudding");
+    set(
+        &mut props.system_properties,
+        "ro.miui.cust_variant",
+        "cn_chinatelecom",
+    );
+    set(&mut props.system_properties, "ro.miui.cust_hardware", "V1");
+    set(&mut props.system_properties, "ro.product.mod_device", "pudding");
+    set(
+        &mut props.system_properties,
+        "ro.build.display.id",
+        "CP2A.260605.016",
+    );
+    set(&mut props.system_properties, "ro.build.id", "CP2A.260605.016");
+    set(
+        &mut props.system_properties,
+        "ro.build.version.incremental",
+        "OS4.0.0.9.XPCCNXM",
+    );
+    set(&mut props.system_properties, "ro.build.version.release", "17");
+    set(&mut props.system_properties, "ro.build.version.sdk", "37");
+    set(
+        &mut props.system_properties,
+        "ro.build.version.security_patch",
+        "2026-08-01",
+    );
+    set(
+        &mut props.system_properties,
+        "ro.build.description",
+        "pudding-user 17 CP2A.260605.016 OS4.0.0.9.XPCCNXM release-keys",
+    );
+    set(&mut props.system_properties, "ro.build.product", "pudding");
+    set(
+        &mut props.system_properties,
+        "ro.build.fingerprint",
+        "Xiaomi/pudding/pudding:17/CP2A.260605.016/OS4.0.0.9.XPCCNXM:user/release-keys",
+    );
+    set(&mut props.build_properties, "BOARD", "canoe");
+    set(&mut props.build_properties, "MODEL", "25113PN0EC");
+    set(&mut props.build_properties, "DEVICE", "pudding");
+    set(&mut props.build_properties, "PRODUCT", "pudding");
+    set(&mut props.build_properties, "DISPLAY", "CP2A.260605.016");
+    set(&mut props.build_properties, "CPU_ABI2", "");
+    set(
+        &mut props.build_properties,
+        "FINGERPRINT",
+        "Xiaomi/pudding/pudding:17/CP2A.260605.016/OS4.0.0.9.XPCCNXM:user/release-keys",
+    );
+    set(&mut props.build_properties, "ID", "CP2A.260605.016");
+    set(
+        &mut props.build_version_properties,
+        "INCREMENTAL",
+        "OS4.0.0.9.XPCCNXM",
+    );
+    set(&mut props.build_version_properties, "RELEASE", "17");
+    set(&mut props.build_version_properties, "SDK", "37");
+    set(
+        &mut props.build_version_properties,
+        "SECURITY_PATCH",
+        "2026-08-01",
+    );
+    props
 }
 
 pub fn is_managed_package(package_name: &str) -> bool {
@@ -616,30 +725,122 @@ fn is_process_suffix(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_managed_package, is_valid_process_name, parse_device_config};
+    use super::{
+        is_managed_package, is_valid_process_name, parse_device_config, parse_observe_enabled,
+        parse_profile, parse_spoof_enabled, resolve_properties_owned, Profile,
+    };
+
+    fn find<'a>(props: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        props
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn has_pair(props: &[(String, String)], key: &str, value: &str) -> bool {
+        find(props, key) == Some(value)
+    }
 
     #[test]
     fn switches_model_with_installed_defaults() {
-        use super::{parse_profile, resolve_properties};
         let defaults = include_str!("../../magisk/defaults/device.conf");
-        let config = Box::leak(Box::new(parse_device_config(defaults)));
+        let config = parse_device_config(defaults);
         let package = "com.example.app";
-        for source in [None, Some(&*config)] {
-            let props = resolve_properties(package, parse_profile("profile=find_n6"), source);
-            assert!(props.system_properties.contains(&("ro.product.model", "PLP110")));
-            assert!(props.build_properties.contains(&("BRAND", "OPPO")));
-            assert!(props.build_properties.contains(&("MODEL", "PLP110")));
-            assert!(!props.system_properties.iter().any(|(_, value)| value.contains("PLK110")));
-            assert!(!props.system_properties.iter().any(|(key, _)| *key == "opush.zygisk.enabled"));
-            let original = resolve_properties(package, parse_profile(""), source);
-            assert!(original.build_properties.contains(&("MODEL", "PLK110")));
+        for source in [None, Some(&config)] {
+            let props = resolve_properties_owned(package, parse_profile("profile=find_n6"), source);
+            assert!(has_pair(&props.system_properties, "ro.product.brand", "OPPO"));
+            assert!(has_pair(
+                &props.system_properties,
+                "ro.product.manufacturer",
+                "OPPO"
+            ));
+            assert!(has_pair(&props.system_properties, "ro.product.model", "PLP110"));
+            assert!(has_pair(&props.system_properties, "ro.product.name", "PLP110"));
+            assert!(has_pair(
+                &props.system_properties,
+                "ro.product.device",
+                "OP61A9L1"
+            ));
+            assert!(has_pair(
+                &props.system_properties,
+                "ro.build.display.id",
+                "PLP110_16.0.9.400(CN01)"
+            ));
+            assert!(has_pair(
+                &props.system_properties,
+                "ro.build.version.ota",
+                "PLP110_11.A.39_0390_202606250856"
+            ));
+            assert!(has_pair(&props.build_properties, "BRAND", "OPPO"));
+            assert!(has_pair(&props.build_properties, "MODEL", "PLP110"));
+            assert!(has_pair(&props.build_properties, "DEVICE", "OP61A9L1"));
+            assert!(has_pair(
+                &props.build_properties,
+                "DISPLAY",
+                "PLP110_16.0.9.400(CN01)"
+            ));
+            assert!(!props
+                .system_properties
+                .iter()
+                .any(|(_, value)| value.contains("PLK110") || value == "OP60FFL1"));
+            assert!(!props
+                .build_properties
+                .iter()
+                .any(|(_, value)| value.contains("PLK110") || value == "OP60FFL1"));
+            assert!(!props
+                .system_properties
+                .iter()
+                .any(|(key, _)| key == "opush.zygisk.enabled"));
+
+            let original = resolve_properties_owned(package, parse_profile(""), source);
+            assert!(has_pair(&original.build_properties, "MODEL", "PLK110"));
+            assert!(has_pair(&original.build_properties, "DEVICE", "OP60FFL1"));
         }
     }
 
     #[test]
+    fn custom_global_override_wins_under_find_n6() {
+        let config = parse_device_config(
+            "\
+[system]
+ro.product.model=PLP120
+ro.product.marketname=OPPO Find N6
+[build]
+MODEL=PLP120
+[com.other.app:build]
+MODEL=PLK110
+",
+        );
+        let global = resolve_properties_owned("com.example.app", Profile::FindN6, Some(&config));
+        assert!(has_pair(&global.system_properties, "ro.product.model", "PLP120"));
+        assert!(has_pair(
+            &global.system_properties,
+            "ro.product.marketname",
+            "OPPO Find N6"
+        ));
+        assert!(has_pair(&global.build_properties, "MODEL", "PLP120"));
+
+        let patched = resolve_properties_owned("com.other.app", Profile::FindN6, Some(&config));
+        assert!(has_pair(&patched.build_properties, "MODEL", "PLK110"));
+    }
+
+    #[test]
+    fn parses_settings_case_insensitively() {
+        assert_eq!(parse_profile("Profile=Find_N6"), Profile::FindN6);
+        assert_eq!(parse_profile("# profile=find_n6\nprofile = os4"), Profile::Os4);
+        assert!(parse_observe_enabled("Observe = True"));
+        assert!(!parse_observe_enabled("# observe=true"));
+        assert!(!parse_spoof_enabled("Spoof=OFF"));
+        assert!(parse_spoof_enabled(""));
+    }
+
+    #[test]
     fn opush_only_receives_module_marker() {
-        let props = super::get_properties_for_package("com.coloros.mcs");
-        assert_eq!(props.system_properties, &[("opush.zygisk.enabled", "true")]);
+        let props = resolve_properties_owned("com.coloros.mcs", Profile::FindN6, None);
+        assert_eq!(
+            props.system_properties,
+            vec![("opush.zygisk.enabled".to_owned(), "true".to_owned())]
+        );
         assert!(props.build_properties.is_empty());
         assert!(props.build_version_properties.is_empty());
     }
@@ -647,32 +848,31 @@ mod tests {
     #[test]
     fn heytap_region_requires_heytap_without_opush() {
         use super::use_heytap_region;
-        assert!(use_heytap_region("com.heytap.mcs 10001\ncom.coloros.mcs.demo 10002"));
-        assert!(!use_heytap_region("com.heytap.mcs 10001\ncom.coloros.mcs 10002"));
-        assert!(!use_heytap_region("com.coloros.mcs 10002\ncom.heytap.mcs 10001"));
+        assert!(use_heytap_region(
+            "com.heytap.mcs 10001\ncom.coloros.mcs.demo 10002"
+        ));
+        assert!(!use_heytap_region(
+            "com.heytap.mcs 10001\ncom.coloros.mcs 10002"
+        ));
+        assert!(!use_heytap_region(
+            "com.coloros.mcs 10002\ncom.heytap.mcs 10001"
+        ));
         assert!(!use_heytap_region("com.coloros.mcs 10002"));
         assert!(!use_heytap_region(""));
     }
 
     #[test]
     fn heytap_mcs_only_overrides_market_region() {
-        let props = super::get_properties_for_package("com.heytap.mcs");
+        let props = resolve_properties_owned("com.heytap.mcs", Profile::FindN6, None);
         assert_eq!(
             props.system_properties,
-            &[
-                ("ro.vendor.oplus.regionmark", "CN"),
-                ("ro.oplus.regionmark", "CN"),
+            vec![
+                ("ro.vendor.oplus.regionmark".to_owned(), "CN".to_owned()),
+                ("ro.oplus.regionmark".to_owned(), "CN".to_owned()),
             ]
         );
         assert!(props.build_properties.is_empty());
         assert!(props.build_version_properties.is_empty());
-    }
-
-    fn find<'a>(props: &'a [(String, String)], key: &str) -> Option<&'a str> {
-        props
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
     }
 
     #[test]
