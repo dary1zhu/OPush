@@ -45,9 +45,7 @@ final class ReleaseDialog {
         card.addView(header);
         if (description != null && !description.isEmpty()) {
             card.addView(ui.gap(10));
-            var copy = ui.muted(description);
-            copy.setLineSpacing(ui.dp(3), 1f);
-            card.addView(copy);
+            card.addView(ui.body(description, 13, ui.dp(3)));
         }
         card.addView(ui.gap(18));
         var dialog = new Dialog(activity);

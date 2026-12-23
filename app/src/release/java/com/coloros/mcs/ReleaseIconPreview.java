@@ -310,7 +310,8 @@ final class ReleaseIconPreview {
         int color = state.mode == NotificationIconCatalog.Mode.ANIP && state.catalogColor != null
                 && NotificationIconCatalog.colorizeEnabled(activity) ? state.catalogColor : ui.INK;
         notification.image.clearColorFilter();
-        Bitmap display = source == null ? null : NotificationGlyph.tint(source, color);
+        Bitmap display = source == null || state.mode == NotificationIconCatalog.Mode.APPLICATION
+                ? source : NotificationGlyph.tint(source, color);
         notification.image.setImageBitmap(display);
         notification.image.setVisibility(display == null ? View.INVISIBLE : View.VISIBLE);
         String label = LABELS[index];
@@ -343,12 +344,10 @@ final class ReleaseIconPreview {
                     local = NotificationIconPreview.localOriginal(activity, appPackage);
                 }
                 try {
-                    var icon = NotificationGlyph.application(activity, appPackage);
-                    if (icon != null) {
-                        var drawable = icon.loadDrawable(activity);
-                        if (drawable != null) application = NotificationGlyph.draw(drawable);
-                    }
-                } catch (RuntimeException | LinkageError ignored) { }
+                    var icon = activity.getPackageManager().getApplicationIcon(appPackage);
+                    if (icon != null) application = NotificationGlyph.draw(icon);
+                } catch (android.content.pm.PackageManager.NameNotFoundException
+                        | RuntimeException | LinkageError ignored) { }
                 NotificationIconCatalog.start(activity);
                 catalog = NotificationIconCatalog.find(appPackage);
                 String status = NotificationIconCatalog.status(activity);
@@ -371,8 +370,6 @@ final class ReleaseIconPreview {
             if (Thread.currentThread().isInterrupted()) return;
             Bitmap fallback = snapshot != null ? snapshot : local;
             Bitmap originalBitmap = mask(snapshot != null ? snapshot : local);
-            Bitmap applicationBitmap = application != null
-                    ? mask(application) : mask(fallback);
             Bitmap catalogBitmap = catalog == null ? mask(fallback) : null;
             String catalogStatus;
             boolean catalogWarning = catalog == null;
@@ -386,7 +383,7 @@ final class ReleaseIconPreview {
                 catalogStatus = "图标库";
             }
             Integer catalogColor = catalog == null ? null : catalog.color();
-            Bitmap applicationResult = applicationBitmap;
+            Bitmap applicationResult = application;
             Bitmap catalogResult = catalogBitmap;
             String applicationStatus = application == null ? "无专用图标" : "应用资源";
             String originalStatus = snapshot == null ? "等待通知" : "最近通知";

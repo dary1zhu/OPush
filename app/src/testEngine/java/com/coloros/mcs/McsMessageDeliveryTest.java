@@ -45,13 +45,15 @@ public class McsMessageDeliveryTest {
     public static class Delegate extends org.robolectric.shadows.ShadowNotificationManager {
         static android.app.Notification attempted;
         static boolean reject;
+        static boolean disabled;
 
         @org.robolectric.annotation.Implementation(minSdk = 29)
         protected boolean canNotifyAsPackage(String pkg) { return APP.equals(pkg); }
 
         @org.robolectric.annotation.Implementation(minSdk = 26)
         protected android.app.NotificationChannel getNotificationChannel(String id) {
-            return new android.app.NotificationChannel(id, "Synthetic", NotificationManager.IMPORTANCE_DEFAULT);
+            return new android.app.NotificationChannel(id, "Synthetic",
+                    disabled ? NotificationManager.IMPORTANCE_NONE : NotificationManager.IMPORTANCE_DEFAULT);
         }
 
         @org.robolectric.annotation.Implementation(minSdk = 29)
@@ -62,7 +64,25 @@ public class McsMessageDeliveryTest {
     }
 
     @Test @Config(shadows = Delegate.class)
+    public void disabledDelegatedChannelDoesNotBlockAnotherAppInBatch() throws Exception {
+        Delegate.disabled = true;
+        Delegate.attempted = null;
+        byte[] batch = join(push(6, "1", notification(APP, "", "blocked", 44, false, false)),
+                push(7, "4", data(OTHER, "", 4, "", null, false)));
+        var result = CnNotificationReceipt.receivePlaintext(context, batch, 5);
+        assertEquals(7, result.cursor);
+        assertFalse(result.posted);
+        assertNull(Delegate.attempted);
+        assertEquals(0, notifications().length);
+        assertEquals(1, context.delivered.size());
+        assertEquals(OTHER, context.delivered.get(0).getPackage());
+        assertFalse(CnNotificationReceipt.receivePlaintext(context, batch, 5).dataDispatched);
+        assertEquals(1, context.delivered.size());
+    }
+
+    @Test @Config(shadows = Delegate.class)
     public void onlyLocalFallbackShowsTheSourceApplicationAsSubtext() throws Exception {
+        Delegate.disabled = false;
         Delegate.reject = false;
         Delegate.attempted = null;
         receive(1, "1", notification(APP, "", "delegated", 44, false, false));
@@ -362,9 +382,17 @@ public class McsMessageDeliveryTest {
         Shadows.shadowOf(base.getPackageManager()).setResolveInfosForIntent(new Intent(RegistrationCallbackFrame.ACTION).setPackage(APP), List.of(resolved));
         byte[] batch = join(push(1, "1", notification(APP, "", "first", 0, false, false)),
                 push(2, "4", data(APP, "", 4, "", null, false)));
-        assertThrows(ProtocolException.class, () -> CnNotificationReceipt.receivePlaintext(context, batch, -1));
+        var rejected = assertThrows(CnNotificationReceipt.Rejected.class,
+                () -> CnNotificationReceipt.receivePlaintext(context, batch, -1));
         assertEquals(0, notifications().length); assertEquals(0, context.delivered.size());
         assertTrue(base.getSharedPreferences(CnNotificationReceipt.STATE, 0).getAll().isEmpty());
+        assertEquals("DATA_CALLBACK_SERVICE_UNAVAILABLE", rejected.getMessage());
+        assertTrue(CnNotificationReceipt.requestSkip(context, 2, rejected.fingerprint, rejected.getMessage()));
+        var result = CnNotificationReceipt.receivePlaintext(context, batch, -1);
+        assertEquals(2, result.cursor);
+        assertEquals(1, result.skipped);
+        assertEquals(1, notifications().length);
+        assertTrue(context.delivered.isEmpty());
     }
 
     @Test public void missingTargetIsConsumedWithoutBlockingFollowingMessage() throws Exception {

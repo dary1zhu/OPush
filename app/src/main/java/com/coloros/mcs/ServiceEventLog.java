@@ -70,7 +70,7 @@ final class ServiceEventLog {
         try {
             recordEvent(context, "SESSION_ATTEMPT_FAILED", diagnosticDetail("", stage, reason, errorType)
                     + "  http=" + httpStatus + "  connack=" + connackCode
-                    + (detail == null ? "" : safe(detail, 120)), true);
+                    + (detail == null ? "" : safe(detail, 200)), true);
         } catch (RuntimeException unavailable) { logStorageFailure(unavailable); }
     }
 
@@ -110,6 +110,11 @@ final class ServiceEventLog {
                     + "  batchSize=" + size + "  batchIndex=" + index + "  previousSequence=" + previous
                     + "  seq=" + sequence + "  cursor=" + cursor, true);
         } catch (RuntimeException unavailable) { logStorageFailure(unavailable); }
+    }
+
+    static synchronized void recordNotificationSuppressed(Context context, String app, int sequence, String reason) {
+        recordEvent(context, "NOTIFICATION_SUPPRESSED",
+                diagnosticDetail(app, "NOTIFICATION_POST", reason, "none") + "  seq=" + sequence, false);
     }
 
     static synchronized void recordPushSkipped(Context context, int sequence, String type, String reason) {
@@ -237,6 +242,7 @@ final class ServiceEventLog {
             case "NOTIFICATION_PUBLISH_DIAGNOSTIC" -> "通知发布诊断";
             case "PUSH_TARGET_UNAVAILABLE" -> "推送目标应用不可用，已跳过该消息";
             case "PUSH_REVOKE_RECEIVED" -> "收到推送撤销消息";
+            case "NOTIFICATION_SUPPRESSED" -> "通知无法展示，已跳过";
             case "PUSH_MESSAGE_REJECTED" -> "推送消息校验失败，已停止会话";
             case "PUSH_MESSAGE_SKIPPED" -> "推送消息类型当前未处理，已确认并跳过";
             case "PUSH_ENVELOPE_SKIPPED" -> "推送信封变体当前未处理，已确认并继续";
@@ -260,6 +266,8 @@ final class ServiceEventLog {
             case "SESSION_WAITING_NETWORK" -> "等待可用网络";
             case "SESSION_WAITING_DEVICE_IDLE" -> "设备进入休眠，暂停连接并等待恢复";
             case "SESSION_BACKOFF" -> "连接中断，等待重连";
+            case "SESSION_RECONNECT_FAILED" -> "连续 3 次连接失败，正在重试";
+            case "SESSION_OFFLINE_TIMEOUT" -> "推送连接已离线 60 秒";
             case "SESSION_INPUTS_FAILED" -> "连接资料校验失败";
             case "SESSION_CONNECTION_FAILED" -> "连接失败，服务已停止";
             case "SESSION_RETRY_LIMIT" -> "连续连接失败，已停止重试";

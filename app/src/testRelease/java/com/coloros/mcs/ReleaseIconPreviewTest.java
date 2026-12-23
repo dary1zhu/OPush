@@ -8,9 +8,12 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.RadioButton;
 import android.widget.TextView;
 import org.junit.Test;
@@ -20,8 +23,10 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 
 @RunWith(RobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = 32, qualifiers = "w360dp-h640dp-xxhdpi")
 public class ReleaseIconPreviewTest {
     @Test public void previewShowsAllModesAndWaitsForTheFirstNotification() throws Exception {
@@ -33,6 +38,8 @@ public class ReleaseIconPreviewTest {
         info.applicationInfo.packageName = app;
         info.applicationInfo.nonLocalizedLabel = "预览应用";
         Shadows.shadowOf(context.getPackageManager()).installPackage(info);
+        int iconColor = 0xffda3762;
+        Shadows.shadowOf(context.getPackageManager()).setApplicationIcon(app, new ColorDrawable(iconColor));
         var activityInfo = new ActivityInfo();
         activityInfo.packageName = app;
         activityInfo.applicationInfo = info.applicationInfo;
@@ -78,8 +85,12 @@ public class ReleaseIconPreviewTest {
 
             text(dialogRoot, "应用图标").performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
-            assertNotNull(text(dialogRoot, "应用图标 · 无专用图标"));
-            assertNotNull(description(dialogRoot, "模拟通知图标，应用图标，无专用图标"));
+            assertNotNull(text(dialogRoot, "应用图标 · 应用资源"));
+            var preview = (ImageView) description(dialogRoot, "模拟通知图标，应用图标，应用资源");
+            assertEquals(View.VISIBLE, preview.getVisibility());
+            assertNull(preview.getColorFilter());
+            var bitmap = ((BitmapDrawable) preview.getDrawable()).getBitmap();
+            assertEquals(iconColor, bitmap.getPixel(bitmap.getWidth() / 2, bitmap.getHeight() / 2));
 
             text(dialogRoot, "ANIP 图标").performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));

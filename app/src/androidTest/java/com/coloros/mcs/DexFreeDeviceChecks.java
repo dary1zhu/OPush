@@ -18,7 +18,25 @@ public final class DexFreeDeviceChecks extends Instrumentation {
             var context = getTargetContext();
             String mode = arguments == null ? "probe" : arguments.getString("mode", "probe");
             File snapshot = new File(context.getFilesDir(), "dexfree-test-state.json");
-            if (mode.equals("release-log-selection")) {
+            if (mode.equals("session-wakeup")) {
+                stage = "SESSION_WAKEUP";
+                var power = context.getSystemService(android.os.PowerManager.class);
+                if (power.isInteractive()) throw new IllegalStateException("SCREEN_ON");
+                Object signal = new Object();
+                long deadline = android.os.SystemClock.elapsedRealtime() + 8_000;
+                try (var wakeup = new SessionWakeup(context, signal)) {
+                    synchronized (signal) {
+                        wakeup.schedule(deadline + 60_000);
+                        wakeup.schedule(deadline);
+                        signal.wait(20_000);
+                    }
+                    long delay = android.os.SystemClock.elapsedRealtime() - deadline;
+                    result.putLong("wakeup_delay_ms", delay);
+                    if (delay < 0 || delay > 5_000 || power.isInteractive())
+                        throw new IllegalStateException("WAKEUP_TIMING");
+                    wakeup.hold(12_000);
+                }
+            } else if (mode.equals("release-log-selection")) {
                 stage = "RELEASE_LOG_SELECTION";
                 ReleaseLogSelectionDeviceChecks.run(this, result);
             } else if (mode.equals("notification-delegation-revoke")) {
@@ -84,25 +102,6 @@ public final class DexFreeDeviceChecks extends Instrumentation {
                 Files.write(snapshot.toPath(), hashes.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 result.putInt("protected_state_files", protectedCount);
                 result.putBoolean("baseline_saved", true);
-            } else if ("fresh-enroll".equals(mode) || "sdk-fresh-enroll".equals(mode)) {
-                boolean sdk = "sdk-fresh-enroll".equals(mode);
-                String freshReport = sdk ? "sdk_fresh_enrollment_v1" : "dexfree_fresh_enrollment_v1";
-                if (!context.getPackageName().equals(sdk ? "com.coloros.mcs.sdkvalidation" : "com.coloros.mcs.dexfreevalidation"))
-                    throw new IllegalStateException("VALIDATION_PACKAGE_ONLY");
-                var attempt = context.getSharedPreferences(freshReport, 0);
-                if (DeviceEnrollment.accepted(context) || attempt.contains("result"))
-                    throw new IllegalStateException("FRESH_ATTEMPT_ALREADY_CONSUMED");
-                ReleaseRuntime.prepare(context); NativeCipher.load(context); ProtocolSelfCheck.verify();
-                if (!attempt.edit().putString("result", "RUNNING").commit()) throw new IllegalStateException("ATTEMPT_COMMIT");
-                stage = "FRESH_DEVICE_ENROLLMENT";
-                String outcome = DeviceEnrollment.enroll(context, freshReport);
-                if (!"DEVICE_ENROLLMENT_ACCEPTED".equals(outcome)) throw new IllegalStateException("ENROLLMENT");
-                result.putBoolean("fresh_enrollment_accepted", true);
-                stage = "FRESH_SESSION";
-                verifyConnection(context);
-                result.putBoolean("fresh_connack_and_pingresp", true);
-                result.putBoolean("root_delegation_enabled", RootNotificationDelegation.enabled(context));
-                result.putBoolean("original_dex_present", new File(context.getFilesDir(), "mcs-crypto-research/classes.dex").exists());
             } else if ("probe".equals(mode) || "probe-only".equals(mode)) {
                 stage = "INSTALL_NATIVE";
                 ReleaseRuntime.prepare(context);
@@ -184,31 +183,6 @@ public final class DexFreeDeviceChecks extends Instrumentation {
             result.putString("result", "FAIL"); result.putString("stage", stage);
             result.putString("failure_class", error.getClass().getSimpleName());
             finish(android.app.Activity.RESULT_CANCELED, result);
-        }
-    }
-    private static void verifyConnection(android.content.Context context) throws Exception {
-        try (var prepared = SessionPreparation.prepare(context)) {
-            if (!"SESSION_INPUTS_READY".equals(prepared.result)) throw new IllegalStateException("SESSION_INPUTS");
-            var discovery = (java.net.HttpURLConnection) PushInputs.discovery(context).openConnection(java.net.Proxy.NO_PROXY);
-            String routes;
-            try {
-                PushHttp.configure(discovery);
-                if (discovery.getResponseCode() != 200) throw new java.io.IOException("HTTPDNS");
-                routes = PushHttp.read(discovery.getInputStream());
-            } finally { discovery.disconnect(); }
-            try (var socket = new java.net.Socket()) {
-                socket.connect(HttpDnsRoutes.cnLongEndpointAtPort(routes, CnSessionConfig.REQUESTED_PORT), 10000);
-                socket.setSoTimeout(10000);
-                socket.getOutputStream().write(prepared.frame); socket.getOutputStream().flush();
-                if (McsSessionResponse.connAck(socket.getInputStream()) != 0) throw new IllegalStateException("CONNACK");
-                socket.getOutputStream().write(new byte[]{(byte) 0xc0, 0}); socket.getOutputStream().flush();
-                for (int i = 0; i < 16; i++) {
-                    try (var frame = McsInboundFrame.read(socket.getInputStream(), CnSessionConfig.MAX_PAYLOAD)) {
-                        if (frame != null && frame.type == 13) return;
-                    }
-                }
-                throw new IllegalStateException("PINGRESP");
-            }
         }
     }
     private static boolean protectedState(String name) {

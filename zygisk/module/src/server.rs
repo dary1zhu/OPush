@@ -48,6 +48,11 @@ fn handle_query(stream: &mut UnixStream) -> io::Result<()> {
 }
 
 fn check_config(package_name: &str, process_name: &str) -> io::Result<bool> {
+    if package_name == crate::config::HEYTAP_MCS_PACKAGE_NAME {
+        let packages = fs::read_to_string("/data/system/packages.list")?;
+        return Ok(crate::config::use_heytap_region(&packages));
+    }
+
     let content = match fs::read_to_string(crate::config::CONFIG_PATH) {
         Ok(content) => content,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),

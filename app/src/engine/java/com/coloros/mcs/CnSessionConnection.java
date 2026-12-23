@@ -75,9 +75,6 @@ final class CnSessionConnection {
         var expired = new java.util.concurrent.atomic.AtomicBoolean();
         var connectivity = context.getSystemService(android.net.ConnectivityManager.class);
         var networkBefore = connectivity.getActiveNetwork();
-        var power = context.getSystemService(android.os.PowerManager.class);
-        var heartbeatHistory = sustained ? new SmartHeartbeat.History(context, networkBefore) : null;
-        long heartbeatInterval = sustained ? SmartHeartbeat.MIN : CnSessionConfig.PING_INTERVAL_MS;
         var capabilities = connectivity.getNetworkCapabilities(networkBefore);
         boolean wifi = capabilities != null && capabilities.hasTransport(
                 android.net.NetworkCapabilities.TRANSPORT_WIFI);
@@ -86,12 +83,20 @@ final class CnSessionConnection {
         boolean validated = capabilities != null && capabilities.hasCapability(
                 android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         boolean retryable = false;
-        boolean adaptiveProbeOutstanding = false;
+        var heartbeat = sustained ? new SmartHeartbeat(context, networkBefore, wifi) : null;
+        var power = context.getSystemService(android.os.PowerManager.class);
+        boolean intelligent = sustained && heartbeat.enabled(power.isInteractive());
+        long heartbeatInterval = sustained ? heartbeat.interval(power.isInteractive()) : CnSessionConfig.PING_INTERVAL_MS;
+        long pingLateness = 0;
+        long pingFlushedAt = 0, pingWriteMs = 0;
+        String pingKind = "";
+        String pingDetail = "";
         long started = SystemClock.elapsedRealtime();
         ServiceRegion region = ServiceRegion.current(context);
         var discovery = new PushDiscovery(context, region);
-        try (current) {
+        try (current; var wakeup = sustained ? new SessionWakeup(context, null) : null) {
             control.check();
+            if (sustained) wakeup.hold(10_000);
             if (!BuildConfig.RESEARCH_PROXY_HOST.isEmpty()) throw new IllegalStateException();
             stage = "OWN_CURSOR";
             int cursor = context.getSharedPreferences(CnNotificationReceipt.STATE, Context.MODE_PRIVATE).getInt("cursor", -1);
@@ -115,7 +120,7 @@ final class CnSessionConnection {
                         expired.set(true);
                         try { socket.close(); } catch (java.io.IOException ignored) {}
                     }
-                }, sustained ? 3600000L : 240000L);
+                }, 240000L);
                 try {
                 connected = true;
                 stage = "CONNECT_WRITE";
@@ -124,6 +129,7 @@ final class CnSessionConnection {
                 socket.getOutputStream().flush();
                 stage = "CONNACK";
                 code = McsSessionResponse.connAck(socket.getInputStream());
+                if (sustained && code == 0) expiry.cancel();
                 if (code == 0) discovery.accepted((java.net.InetSocketAddress) socket.getRemoteSocketAddress());
                 else discovery.discardLong();
                 long acknowledgedAt = SystemClock.elapsedRealtime();
@@ -141,8 +147,7 @@ final class CnSessionConnection {
                     NotificationIconCatalog.start(context);
                     long nextPing = SystemClock.elapsedRealtime() + 1500;
                     long lastActivity = SystemClock.elapsedRealtime();
-                    boolean initialPing = true, learnPing = false, pingInteractive = true;
-                    long testedInterval = 0;
+                    boolean initialPing = true, learnPing = false;
                     long pingDeadline = 0;
                     int pingTarget = CnSessionConfig.PING_ROUNDS;
                     int controlsSincePing = 0;
@@ -152,37 +157,57 @@ final class CnSessionConnection {
                         if (controlsSincePing > 32) throw new java.net.ProtocolException("CONTROL_BURST");
                         long now = SystemClock.elapsedRealtime();
                         boolean outstanding = pingWrites != pingResponses;
-                        boolean interactive = power == null || power.isInteractive();
                         if (sustained && !outstanding && !initialPing) {
-                            heartbeatInterval = heartbeatHistory.policy.interval(interactive, System.currentTimeMillis());
+                            boolean interactive = power.isInteractive();
+                            intelligent = heartbeat.enabled(interactive);
+                            heartbeatInterval = heartbeat.interval(interactive);
                             nextPing = lastActivity + heartbeatInterval;
                         }
                         boolean manualPing = !outstanding && control.takePing();
+                        if (sustained && !initialPing && !outstanding && !manualPing && now < nextPing)
+                            wakeup.schedule(nextPing, intelligent);
                         if (!outstanding && (now >= nextPing || manualPing)) {
+                            if (sustained) wakeup.hold(10_000);
                             stage = "PING_WRITE";
-                            learnPing = sustained && !initialPing && !manualPing;
-                            adaptiveProbeOutstanding = learnPing;
-                            testedInterval = heartbeatInterval;
-                            pingInteractive = interactive;
+                            pingLateness = manualPing ? 0 : Math.max(0, now - nextPing);
+                            learnPing = intelligent && !initialPing && !manualPing && pingLateness < 20_000;
                             pingSent = true;
                             pingWrites++;
+                            pingKind = manualPing ? "manual" : initialPing ? "initial" : "periodic";
+                            long writeStarted = SystemClock.elapsedRealtime();
                             socket.getOutputStream().write(new byte[]{(byte) 0xc0, 0});
                             socket.getOutputStream().flush();
-                            pingDeadline = now + 8000;
+                            pingFlushedAt = SystemClock.elapsedRealtime();
+                            now = pingFlushedAt;
+                            pingWriteMs = pingFlushedAt - writeStarted;
+                            pingDeadline = pingFlushedAt + 8000;
                             outstanding = true;
                         }
                         long deadline = outstanding ? pingDeadline : nextPing;
                         if (outstanding && now >= deadline) {
-                            if (learnPing) {
-                                heartbeatHistory.policy.timeout(testedInterval, System.currentTimeMillis());
-                                heartbeatHistory.save(System.currentTimeMillis());
-                            }
+                            stage = "PING_RESPONSE";
+                            boolean sameNetwork = networkBefore != null
+                                    && networkBefore.equals(connectivity.getActiveNetwork());
+                            pingDetail = "  ping=" + pingKind + "  intervalMs=" + heartbeatInterval
+                                    + "  lateMs=" + pingLateness + "  writeMs=" + pingWriteMs
+                                    + "  waitMs=" + (now - pingFlushedAt) + "  sameNet=" + sameNetwork
+                                    + "  wifi=" + wifi + "  vpn=" + vpn + "  idle=" + power.isDeviceIdleMode()
+                                    + "  smart=" + intelligent;
+                            if (learnPing && !control.cancelled() && sameNetwork && now - deadline < 20_000)
+                                heartbeat.timeout(System.currentTimeMillis());
                             throw new java.net.SocketTimeoutException();
                         }
                         socket.setSoTimeout((int) Math.max(1, Math.min(1000, deadline - now)));
                         stage = outstanding ? "PING_RESPONSE" : "OBSERVE_IDLE";
-                        try (var inbound = McsInboundFrame.read(socket.getInputStream(), CnSessionConfig.MAX_PAYLOAD,
-                                () -> socket.setSoTimeout(8000))) {
+                        McsInboundFrame inbound;
+                        try {
+                            inbound = McsInboundFrame.read(socket.getInputStream(), CnSessionConfig.MAX_PAYLOAD,
+                                    () -> socket.setSoTimeout(8000));
+                        } catch (java.net.SocketTimeoutException partialFrame) {
+                            stage = "FRAME_READ";
+                            throw partialFrame;
+                        }
+                        try (inbound) {
                             if (inbound == null) continue;
                             lastActivity = SystemClock.elapsedRealtime();
                             lastFrameAt = SystemClock.elapsedRealtime() - started;
@@ -298,11 +323,7 @@ final class CnSessionConnection {
                             if (inbound.type == 13) {
                                 if (!outstanding) throw new java.net.ProtocolException("UNSOLICITED_PINGRESP");
                                 pingResponses++;
-                                adaptiveProbeOutstanding = false;
-                                if (learnPing) {
-                                    heartbeatHistory.policy.success(testedInterval, pingInteractive, System.currentTimeMillis());
-                                    heartbeatHistory.save(System.currentTimeMillis());
-                                }
+                                if (sustained) wakeup.release();
                                 initialPing = false;
                                 PushMigration.connected(context);
                                 ServiceEventLog.record(context, "SESSION_HEARTBEAT");
@@ -327,13 +348,6 @@ final class CnSessionConnection {
             }
         } catch (Exception | LinkageError e) {
             if (!control.cancelled() && code < 0 && selectedPort != 0) discovery.discardLong();
-            if (sustained && code == 0 && networkBefore != null && !control.cancelled() && !expired.get()
-                    && java.util.Objects.equals(networkBefore, connectivity.getActiveNetwork())
-                    && (adaptiveProbeOutstanding || "OBSERVE_IDLE".equals(stage))
-                    && (e instanceof java.io.EOFException || e instanceof java.net.SocketException)) {
-                heartbeatHistory.policy.timeout(heartbeatInterval, System.currentTimeMillis());
-                heartbeatHistory.save(System.currentTimeMillis());
-            }
             retryable = retryable(e, discoveryStatus, expired.get());
             if (control.cancelled()) {
                 result = "CN_SESSION_CANCELLED";
@@ -376,7 +390,7 @@ final class CnSessionConnection {
             control.detach();
             if (!"none".equals(failure)) {
                 String detail = publishReceived && "PUBLISH_DECRYPT".equals(stage)
-                        ? publishFrameDetail(publishChannel, publishType, publishLength, publishCursor) : "";
+                        ? publishFrameDetail(publishChannel, publishType, publishLength, publishCursor) : pingDetail;
                 ServiceEventLog.recordConnectionFailure(context, stage,
                         !"none".equals(controlFailure) ? controlFailure
                                 : !"none".equals(routeFailure) ? routeFailure
@@ -412,7 +426,8 @@ final class CnSessionConnection {
                     .putBoolean("ping_response_received", pingReceived)
                     .putInt("ping_writes", pingWrites).putInt("ping_responses", pingResponses)
                     .putInt("ping_interval_ms", (int) heartbeatInterval)
-                    .putString("heartbeat_policy", sustained ? "ONEPUSH_ADAPTIVE" : "RESEARCH_FIXED")
+                    .putLong("ping_lateness_ms", pingLateness)
+                    .putString("heartbeat_policy", sustained ? (intelligent ? "MCS_WIFI" : "MCS_ORDINARY") : "RESEARCH_FIXED")
                     .putInt("target_ping_rounds", sustained ? 0 : CnSessionConfig.PING_ROUNDS)
                     .putInt("observation_control_frames", controlCount)
                     .putBoolean("publish_received", publishReceived)

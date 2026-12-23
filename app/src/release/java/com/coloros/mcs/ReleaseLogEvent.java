@@ -73,7 +73,13 @@ record ReleaseLogEvent(String date, String time, String title, String code, Stri
 
     boolean heartbeat() { return code.equals("SESSION_HEARTBEAT"); }
 
-    boolean failed() { return FAILURE.matcher(code).find(); }
+    boolean failed() {
+        return switch (code) {
+            case "SESSION_ATTEMPT_FAILED", "SESSION_BACKOFF" -> false;
+            case "SESSION_OFFLINE_TIMEOUT" -> true;
+            default -> FAILURE.matcher(code).find();
+        };
+    }
 
     boolean success() {
         return code.endsWith("_ACCEPTED") || code.equals("SESSION_CONNECTED")

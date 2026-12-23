@@ -22,6 +22,27 @@ import java.time.Duration;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 32)
 public class ReleaseClientDetailsTest {
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test public void settingsParagraphWrapsWithoutTakingOverRowClicks() {
+        var ui = new ReleaseUi(RuntimeEnvironment.getApplication());
+        String value = "仅对已登记客户端生效；普通安装不要求 Root 或 LSPosed。";
+        var row = ui.settingRow("高级运行", value, null, false);
+        var body = (org.tiqian.android.view.CjkTextView) text(row, value);
+        assertNotNull(body);
+        assertEquals(3, body.getMaxLines());
+        assertEquals(ui.MUTED, body.getContent().getTextColor());
+        assertFalse(body.isClickable());
+        assertFalse(body.isFocusable());
+        body.measure(View.MeasureSpec.makeMeasureSpec(ui.dp(140), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int wrapped = body.getMeasuredHeight();
+        TiqianTextKt.updateBody(body, "已连接");
+        body.measure(View.MeasureSpec.makeMeasureSpec(ui.dp(140), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        assertTrue(body.getMeasuredHeight() > 0);
+        assertTrue(wrapped > body.getMeasuredHeight());
+    }
+
     @Test public void statusPageShowsCurrentConnectionRegionBelowMetrics() {
         var context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences("enrollment_state", 0).edit()
@@ -91,7 +112,7 @@ public class ReleaseClientDetailsTest {
         }
     }
 
-    @Test public void deleteMissingClientReturnsToListAndKeepsOtherRecords() throws Exception {
+    @Test public void missingPackageAndMiniProgramDisappearAutomatically() throws Exception {
         var context = RuntimeEnvironment.getApplication();
         String app = "synthetic.missing";
         var registration = ClientRegistrationStore.state(context, app, "");
@@ -103,16 +124,10 @@ public class ReleaseClientDetailsTest {
         controller.create();
         try {
             var root = controller.get().getWindow().getDecorView();
-            description(root, app + "，查看应用详情").performClick();
-            assertNotNull(text(root, "应用详情"));
-            assertNotNull(text(root, "synthetic-full-registration-id"));
-            assertNull(text(root, "暂停推送"));
-            assertNull(text(root, "通知设置"));
-            assertNull(text(root, "注销后重新注册"));
-            text(root, "删除本地记录").performClick();
-            assertFalse(registration.contains("registration_id"));
-            assertNull(text(root, "应用详情"));
             assertNull(description(root, app + "，查看应用详情"));
+            assertNull(text(root, app));
+            assertTrue(ReleaseDashboardState.read(context).clients.isEmpty());
+            assertTrue(registration.contains("registration_id"));
             assertEquals(app, other.getString("client_package", ""));
         } finally {
             controller.destroy();
@@ -175,7 +190,6 @@ public class ReleaseClientDetailsTest {
         assertNotNull(text(root, "通知设置"));
         assertNotNull(text(root, "失败时由推送服务发送"));
         assertNotNull(text(root, "注销后重新注册"));
-        assertNull(text(root, "删除本地记录"));
         assertNotNull(text(root, "Zygisk 伪装"));
         assertNotNull(description(root, "测试应用应用图标"));
         assertEquals(activeColor, ((TextView) text(root, "活跃")).getCurrentTextColor());
@@ -613,7 +627,7 @@ public class ReleaseClientDetailsTest {
 
     private static View find(View view, String value, boolean description) {
         CharSequence actual = description ? view.getContentDescription()
-                : view instanceof TextView text ? text.getText() : null;
+                : ReleaseSettingsLayoutTest.displayedText(view);
         if (actual != null && value.contentEquals(actual)) return view;
         if (view instanceof ViewGroup group) {
             for (int i = 0; i < group.getChildCount(); i++) {

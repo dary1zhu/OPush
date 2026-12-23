@@ -251,7 +251,7 @@ final class ReleaseSettings {
         device.addView(ui.keyValue("连接区域", state.region.flag + " " + state.region.code));
         if (!state.deviceEnrolled || !"SETUP_COMPLETE".equals(state.setupStatus)) {
             device.addView(ui.gap(12));
-            device.addView(ui.muted(host.setupDescription(state)));
+            device.addView(ui.body(host.setupDescription(state), 13, 0));
             device.addView(ui.gap(12));
             var configure = ui.button("完成登记", true);
             configure.setEnabled(!"ENROLLING_CN".equals(state.setupStatus)
@@ -362,7 +362,7 @@ final class ReleaseSettings {
         advanced.addView(row, ui.matchWrap());
         var details = ui.horizontal();
         if (state.delegationEnabled || state.delegationRevoking) {
-            var summary = ui.text(state.delegationSummary, 12, ui.MUTED, ui.regular);
+            var summary = ui.body(state.delegationSummary, 12, 0);
             summary.setPadding(0, 0, 0, ui.dp(10));
             details.addView(summary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }

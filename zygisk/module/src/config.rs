@@ -5,9 +5,8 @@ pub const CONFIG_PATH: &str = "/data/adb/opush_zygisk/app.conf";
 
 pub const DEVICE_CONFIG_PATH: &str = "/data/adb/opush_zygisk/device.conf";
 
-/// Package that owns the OPlus push entry points. Selecting it always applies
-/// the spoof set so the framework itself sees the masked region.
 pub const MCS_PACKAGE_NAME: &str = "com.coloros.mcs";
+pub const HEYTAP_MCS_PACKAGE_NAME: &str = "com.heytap.mcs";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Profile {
@@ -228,20 +227,6 @@ pub const DEFAULT_SPOOF_PROPS: SpoofProps<'static> = SpoofProps {
     ],
 };
 
-struct PackageProps<'a> {
-    package_name: &'a str,
-    system_properties: &'a [(&'a str, &'a str)],
-    build_properties: &'a [(&'a str, &'a str)],
-    build_version_properties: &'a [(&'a str, &'a str)],
-}
-
-const PACKAGE_PROPS: &[PackageProps] = &[PackageProps {
-    package_name: MCS_PACKAGE_NAME,
-    system_properties: &[("opush.zygisk.enabled", "true")],
-    build_properties: &[],
-    build_version_properties: &[],
-}];
-
 /// A group of `key=value` device properties parsed from device.conf, owned so
 /// it can outlive the file read. Split to mirror the three spoof categories.
 #[derive(Default)]
@@ -427,6 +412,18 @@ fn merge_section(
     Box::leak(out.into_boxed_slice())
 }
 
+pub fn use_heytap_region(packages: &str) -> bool {
+    let mut heytap_installed = false;
+    for line in packages.lines() {
+        match line.split_whitespace().next() {
+            Some(MCS_PACKAGE_NAME) => return false,
+            Some(HEYTAP_MCS_PACKAGE_NAME) => heytap_installed = true,
+            _ => {}
+        }
+    }
+    heytap_installed
+}
+
 pub fn get_properties_for_package(pkg: &str) -> SpoofProps<'static> {
     resolve_properties(pkg, profile(), device_config())
 }
@@ -436,11 +433,24 @@ fn resolve_properties(
     profile: Profile,
     config: Option<&'static DeviceConfig>,
 ) -> SpoofProps<'static> {
-    let base = if PACKAGE_PROPS.iter().any(|p| p.package_name == pkg) {
-        framework_defaults()
-    } else {
-        profile_defaults(profile)
-    };
+    if pkg == MCS_PACKAGE_NAME {
+        return SpoofProps {
+            system_properties: &[("opush.zygisk.enabled", "true")],
+            build_properties: &[],
+            build_version_properties: &[],
+        };
+    }
+    if pkg == HEYTAP_MCS_PACKAGE_NAME {
+        return SpoofProps {
+            system_properties: &[
+                ("ro.vendor.oplus.regionmark", "CN"),
+                ("ro.oplus.regionmark", "CN"),
+            ],
+            build_properties: &[],
+            build_version_properties: &[],
+        };
+    }
+    let base = profile_defaults(profile);
     if config.is_none() && profile != Profile::FindN6 {
         return base;
     }
@@ -469,28 +479,6 @@ fn resolve_properties(
             profile,
         ),
     }
-}
-
-/// Props for the OPlus push framework package itself: the full OPlus CN identity
-/// plus the marker prop that reports the active Zygisk mask. The framework needs
-/// the masked region because it is the component that picks the CN endpoint.
-fn framework_defaults() -> SpoofProps<'static> {
-    static MARKED: OnceLock<SpoofProps<'static>> = OnceLock::new();
-    *MARKED.get_or_init(|| {
-        let mut system = OPLUS_SPOOF_PROPS.system_properties.to_vec();
-        for (key, value) in PACKAGE_PROPS[0].system_properties {
-            if let Some(slot) = system.iter_mut().find(|(name, _)| name == key) {
-                slot.1 = value;
-            } else {
-                system.push((key, value));
-            }
-        }
-        SpoofProps {
-            system_properties: Box::leak(system.into_boxed_slice()),
-            build_properties: OPLUS_SPOOF_PROPS.build_properties,
-            build_version_properties: OPLUS_SPOOF_PROPS.build_version_properties,
-        }
-    })
 }
 
 fn profile_defaults(profile: Profile) -> SpoofProps<'static> {
@@ -631,22 +619,53 @@ mod tests {
     use super::{is_managed_package, is_valid_process_name, parse_device_config};
 
     #[test]
-    fn switches_model_with_installed_defaults_and_keeps_framework_marker() {
-        use super::{parse_profile, resolve_properties, MCS_PACKAGE_NAME};
+    fn switches_model_with_installed_defaults() {
+        use super::{parse_profile, resolve_properties};
         let defaults = include_str!("../../magisk/defaults/device.conf");
         let config = Box::leak(Box::new(parse_device_config(defaults)));
-        for package in [MCS_PACKAGE_NAME, "com.example.app"] {
-            for source in [None, Some(&*config)] {
-                let props = resolve_properties(package, parse_profile("profile=find_n6"), source);
-                assert!(props.system_properties.contains(&("ro.product.model", "PLP110")));
-                assert!(props.build_properties.contains(&("BRAND", "OPPO")));
-                assert!(props.build_properties.contains(&("MODEL", "PLP110")));
-                assert!(!props.system_properties.iter().any(|(_, value)| value.contains("PLK110")));
-                assert_eq!(props.system_properties.contains(&("opush.zygisk.enabled", "true")), package == MCS_PACKAGE_NAME);
-                let original = resolve_properties(package, parse_profile(""), source);
-                assert!(original.build_properties.contains(&("MODEL", "PLK110")));
-            }
+        let package = "com.example.app";
+        for source in [None, Some(&*config)] {
+            let props = resolve_properties(package, parse_profile("profile=find_n6"), source);
+            assert!(props.system_properties.contains(&("ro.product.model", "PLP110")));
+            assert!(props.build_properties.contains(&("BRAND", "OPPO")));
+            assert!(props.build_properties.contains(&("MODEL", "PLP110")));
+            assert!(!props.system_properties.iter().any(|(_, value)| value.contains("PLK110")));
+            assert!(!props.system_properties.iter().any(|(key, _)| *key == "opush.zygisk.enabled"));
+            let original = resolve_properties(package, parse_profile(""), source);
+            assert!(original.build_properties.contains(&("MODEL", "PLK110")));
         }
+    }
+
+    #[test]
+    fn opush_only_receives_module_marker() {
+        let props = super::get_properties_for_package("com.coloros.mcs");
+        assert_eq!(props.system_properties, &[("opush.zygisk.enabled", "true")]);
+        assert!(props.build_properties.is_empty());
+        assert!(props.build_version_properties.is_empty());
+    }
+
+    #[test]
+    fn heytap_region_requires_heytap_without_opush() {
+        use super::use_heytap_region;
+        assert!(use_heytap_region("com.heytap.mcs 10001\ncom.coloros.mcs.demo 10002"));
+        assert!(!use_heytap_region("com.heytap.mcs 10001\ncom.coloros.mcs 10002"));
+        assert!(!use_heytap_region("com.coloros.mcs 10002\ncom.heytap.mcs 10001"));
+        assert!(!use_heytap_region("com.coloros.mcs 10002"));
+        assert!(!use_heytap_region(""));
+    }
+
+    #[test]
+    fn heytap_mcs_only_overrides_market_region() {
+        let props = super::get_properties_for_package("com.heytap.mcs");
+        assert_eq!(
+            props.system_properties,
+            &[
+                ("ro.vendor.oplus.regionmark", "CN"),
+                ("ro.oplus.regionmark", "CN"),
+            ]
+        );
+        assert!(props.build_properties.is_empty());
+        assert!(props.build_version_properties.is_empty());
     }
 
     fn find<'a>(props: &'a [(String, String)], key: &str) -> Option<&'a str> {

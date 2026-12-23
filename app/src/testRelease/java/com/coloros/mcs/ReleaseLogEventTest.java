@@ -14,8 +14,21 @@ public class ReleaseLogEventTest {
         assertEquals(2, rows.get(0).count());
         assertEquals("00:04:00", rows.get(0).time());
         assertTrue(rows.get(0).raw().contains("00:03:00"));
-        assertTrue(rows.get(1).matches(4, "", ""));
+        assertFalse(rows.get(1).matches(4, "", ""));
+        assertTrue(rows.get(1).matches(3, "", ""));
         assertEquals(5, ReleaseLogEvent.parse(source, false).size());
+    }
+
+    @Test public void onlyEscalatedAndTerminalConnectionFailuresAreRed() {
+        for (String code : new String[]{"SESSION_ATTEMPT_FAILED", "SESSION_BACKOFF", "SESSION_CONNECTED",
+                "SESSION_RECONNECT_FAILED", "SESSION_OFFLINE_TIMEOUT", "SESSION_CONNECTION_FAILED",
+                "SESSION_INPUTS_FAILED", "SESSION_MESSAGE_BLOCKED"}) {
+            var event = ReleaseLogEvent.parse("12-22 16:34:00  连接  event=" + code, false).get(0);
+            assertTrue(code, event.matches(3, "", ""));
+            assertEquals(code, code.equals("SESSION_CONNECTED"), event.success());
+            assertEquals(code, !java.util.Set.of("SESSION_ATTEMPT_FAILED", "SESSION_BACKOFF",
+                    "SESSION_CONNECTED").contains(code), event.matches(4, "", ""));
+        }
     }
 
     @Test public void searchCombinesCategoryAppAndTextWithoutReadingMetadataFromBody() {

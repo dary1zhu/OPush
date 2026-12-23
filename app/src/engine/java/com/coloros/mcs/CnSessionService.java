@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.os.BatteryManager;
 import android.os.IBinder;
 import android.os.Build;
 import android.os.PowerManager;
@@ -36,10 +37,11 @@ public final class CnSessionService extends Service {
         if (accepted) {
             String previous = state.getString(LAST_CONNECTED_ATTEMPT, "");
             if (!previous.isEmpty() && !attempt.equals(previous)) update.putLong(LAST_RECONNECT_MS, timeMs);
-            update.putString(LAST_CONNECTED_ATTEMPT, attempt);
+            update.putString(LAST_CONNECTED_ATTEMPT, attempt).putInt("consecutive_failures", 0);
         }
         update.commit();
         if (accepted && context instanceof CnSessionService service) {
+            service.connectionLog.connected();
             CompatibilityService.setConnected(service, true);
         }
     }
@@ -59,19 +61,83 @@ public final class CnSessionService extends Service {
     }
     private final Object wake = new Object();
     private volatile boolean stopping;
+    final ConnectionLog connectionLog = new ConnectionLog();
+
+    final class ConnectionLog {
+        private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        private final Runnable timeout = this::checkTimeout;
+        private long offlineSince = -1;
+        private int failedAttempts;
+        private boolean reported;
+
+        synchronized void offline(boolean failedAttempt) {
+            if (stopping) return;
+            if (!online() || idlePaused()) {
+                reset();
+                return;
+            }
+            if (offlineSince < 0) {
+                offlineSince = SystemClock.elapsedRealtime();
+                handler.postDelayed(timeout, 60_000);
+            } else if (failedAttempt) {
+                failedAttempts++;
+            }
+            checkTimeout();
+            if (!reported && failedAttempts >= 3) report("SESSION_RECONNECT_FAILED");
+        }
+
+        private synchronized void checkTimeout() {
+            if (!stopping && !reported && offlineSince >= 0
+                    && SystemClock.elapsedRealtime() - offlineSince >= 60_000) {
+                if (online() && !idlePaused()) report("SESSION_OFFLINE_TIMEOUT");
+                else reset();
+            }
+        }
+
+        private void report(String event) {
+            reported = true;
+            handler.removeCallbacks(timeout);
+            ServiceEventLog.record(CnSessionService.this, event);
+        }
+
+        synchronized void connected() {
+            checkTimeout();
+            reset();
+        }
+
+        synchronized void reset() {
+            handler.removeCallbacks(timeout);
+            offlineSince = -1;
+            failedAttempts = 0;
+            reported = false;
+        }
+    }
     private volatile String stopReason = "none";
     private volatile CnSessionConnection.Control connection;
     private Thread worker;
     private ConnectivityManager connectivity;
     private PowerManager power;
-    private Network network;
+    private volatile Network network;
+    private int transport = -1;
+    private boolean validated;
+    private final SessionRecovery recovery = new SessionRecovery();
+    private SessionRecovery.Reason pendingRecovery;
+    private SessionDeepSleep deepSleep;
     private boolean callbackRegistered;
     private boolean idleReceiverRegistered;
 
     private final BroadcastReceiver idleReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (intent != null && PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED.equals(intent.getAction()))
+            if (intent == null) return;
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                requestRecovery(SessionRecovery.Reason.SCREEN);
+            } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                deepSleep.unlocked();
+            } else if (PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED.equals(action)) {
                 networkChanged();
+                if (!idlePaused()) requestRecovery(SessionRecovery.Reason.RESUME);
+            }
         }
     };
 
@@ -91,6 +157,9 @@ public final class CnSessionService extends Service {
         connectivity = getSystemService(ConnectivityManager.class);
         power = getSystemService(PowerManager.class);
         network = connectivity.getActiveNetwork();
+        transport = SessionRecovery.transport(connectivity.getNetworkCapabilities(network));
+        validated = online();
+        deepSleep = new SessionDeepSleep(this, () -> requestRecovery(SessionRecovery.Reason.RESUME));
     }
 
     // Sync persistence is intentional: state must survive a process exit before proceeding.
@@ -145,12 +214,7 @@ public final class CnSessionService extends Service {
                 connectivity.registerDefaultNetworkCallback(networkCallback);
                 callbackRegistered = true;
             }
-            if (!idleReceiverRegistered) {
-                var filter = new IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
-                if (Build.VERSION.SDK_INT >= 33) registerReceiver(idleReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-                else registerReceiver(idleReceiver, filter);
-                idleReceiverRegistered = true;
-            }
+            registerSessionEvents();
         } catch (RuntimeException e) {
             state.edit().putBoolean("wanted", false).putString("phase", "NETWORK_CALLBACK_FAILED").commit();
             getSharedPreferences(run, MODE_PRIVATE).edit().putString("result", "NETWORK_CALLBACK_FAILED").commit();
@@ -160,6 +224,17 @@ public final class CnSessionService extends Service {
         worker = new Thread(() -> maintain(run), "cn-persistent-session");
         worker.start();
         return START_STICKY;
+    }
+
+    void registerSessionEvents() {
+        if (idleReceiverRegistered) return;
+        var filter = new IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(idleReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(idleReceiver, filter);
+        idleReceiverRegistered = true;
+        deepSleep.observe();
     }
 
     private boolean ready() {
@@ -186,17 +261,28 @@ public final class CnSessionService extends Service {
         try {
             while (!stopping) {
                 while (!stopping && (!online() || idlePaused())) {
-                    phase(idlePaused() ? "WAITING_DEVICE_IDLE" : "WAITING_NETWORK");
+                    failures = 0;
+                    waitingForNetworkOrIdle();
                     synchronized (wake) {
-                        if (!stopping && (!online() || idlePaused())) wake.wait(30000);
+                        if (!stopping && (!online() || idlePaused())) wake.wait(285_000);
                     }
                 }
                 if (stopping) break;
+                connectionLog.offline(false);
                 phase("PREPARING");
                 var control = new CnSessionConnection.Control();
-                connection = control;
-                if (idlePaused()) control.cancel("DEVICE_IDLE");
-                var material = SessionPreparation.prepare(this);
+                synchronized (wake) {
+                    if (stopping) break;
+                    pendingRecovery = null;
+                    connection = control;
+                }
+                if (!online() || idlePaused()) {
+                    connection = null;
+                    connectionLog.reset();
+                    failures = 0;
+                    continue;
+                }
+                PreparedSession material = SessionPreparation.prepare(this);
                 if (!"SESSION_INPUTS_READY".equals(material.result) || material.frame == null) {
                     material.close();
                     result = "INPUTS_FAILED";
@@ -213,6 +299,7 @@ public final class CnSessionService extends Service {
                         .putInt("attempts", attempts).putString("phase", "CONNECTING").commit();
                 CnSessionConnection.Outcome outcome;
                 try (material) {
+                    recovery.started(SystemClock.elapsedRealtime());
                     outcome = CnSessionConnection.run(this, material, attempt, control, true);
                 }
                 connection = null;
@@ -220,6 +307,7 @@ public final class CnSessionService extends Service {
                 boolean changed = "NETWORK_CHANGED".equals(outcome.cancelReason())
                         || "DEVICE_IDLE".equals(outcome.cancelReason());
                 if (!changed && outcome.messageFailure() != null) {
+                    connectionLog.offline(false);
                     var failure = outcome.messageFailure();
                     int count = recordMessageFailure(failure);
                     if (count >= MESSAGE_RETRY_LIMIT) {
@@ -253,13 +341,11 @@ public final class CnSessionService extends Service {
                     recovered++;
                     clearMessageFailure(this);
                 }
-                long delay = changed || !online() || idlePaused() ? 2500 : retryDelay(++failures);
-                if (delay < 0) { result = "RETRY_LIMIT"; break; }
+                changed = changed || !online() || idlePaused();
+                connectionLog.offline(!changed);
                 CompatibilityService.setConnected(this, false);
-                getSharedPreferences(STATE, MODE_PRIVATE).edit().putLong("retry_delay_ms", delay)
-                        .putInt("consecutive_failures", failures).putString("phase", "BACKOFF").commit();
-                ServiceEventLog.record(this, "SESSION_BACKOFF");
-                waitFor(delay);
+                failures = changed ? 0 : failures + 1;
+                failures = awaitRecovery(changed ? SessionRecovery.Reason.NETWORK : SessionRecovery.Reason.FAILURE, failures);
             }
         } catch (InterruptedException e) {
             result = stopping ? "STOPPED" : "INTERRUPTED";
@@ -271,6 +357,7 @@ public final class CnSessionService extends Service {
                     getSharedPreferences(STATE, MODE_PRIVATE).getString("phase", "UNKNOWN"),
                     "LOCAL_FAILURE", ServiceEventLog.exceptionType(e));
         } finally {
+            connectionLog.reset();
             connection = null;
             finishRun(run, result, attempts, recovered);
         }
@@ -312,17 +399,82 @@ public final class CnSessionService extends Service {
         if (!resume) stopSelf();
     }
 
-    /** Stop retrying six consecutive transport failures; authentication/protocol errors never reach this policy. */
-    static long retryDelay(int failures) {
-        if (failures < 1) throw new IllegalArgumentException();
-        return failures >= 6 ? -1 : Math.min(60000L, 5000L << (failures - 1));
+    boolean deepSleeping() {
+        return deepSleep != null && deepSleep.active();
+    }
+
+    private void requestRecovery(SessionRecovery.Reason reason) {
+        synchronized (wake) {
+            var current = connection;
+            if (stopping || (current != null && !current.cancelled())) return;
+            if (pendingRecovery != SessionRecovery.Reason.SCREEN && pendingRecovery != SessionRecovery.Reason.TRANSPORT)
+                pendingRecovery = reason;
+            wake.notifyAll();
+        }
+    }
+
+    private long scheduleRetry(SessionRecovery.Reason reason) {
+        var battery = getSystemService(BatteryManager.class);
+        long batteryDelay = SessionRecovery.batteryDelay(battery.isCharging(),
+                battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+        return recovery.request(SystemClock.elapsedRealtime(), reason, batteryDelay, online(), deepSleeping());
+    }
+
+    private void waitingForNetworkOrIdle() {
+        connectionLog.reset();
+        getSharedPreferences(STATE, MODE_PRIVATE).edit()
+                .putInt("consecutive_failures", 0).putLong("retry_delay_ms", 0).apply();
+        phase(idlePaused() ? "WAITING_DEVICE_IDLE" : "WAITING_NETWORK");
+    }
+
+    int awaitRecovery(SessionRecovery.Reason reason, int failures) throws InterruptedException {
+        long until = scheduleRetry(reason);
+        ServiceEventLog.record(this, "SESSION_BACKOFF");
+        try (var retry = new SessionWakeup(this, wake)) {
+            long recorded = -1;
+            while (!stopping) {
+                SessionRecovery.Reason event;
+                synchronized (wake) {
+                    event = pendingRecovery;
+                    pendingRecovery = null;
+                }
+                if (event != null) until = scheduleRetry(event);
+                boolean blocked = !online() || idlePaused();
+                if (!blocked && recorded != until) {
+                    recorded = until;
+                    getSharedPreferences(STATE, MODE_PRIVATE).edit()
+                            .putLong("retry_delay_ms", Math.max(0, until - SystemClock.elapsedRealtime()))
+                            .putInt("consecutive_failures", failures).putString("phase", "BACKOFF").apply();
+                }
+                if (until <= SystemClock.elapsedRealtime()) return blocked ? 0 : failures;
+                if (blocked) {
+                    failures = 0;
+                    retry.cancel();
+                    waitingForNetworkOrIdle();
+                    recorded = -1;
+                } else {
+                    connectionLog.offline(false);
+                    retry.schedule(until, false);
+                }
+                synchronized (wake) {
+                    if (!stopping && pendingRecovery == null && blocked == (!online() || idlePaused())) {
+                        long wait = Math.max(1, until - SystemClock.elapsedRealtime());
+                        wake.wait(blocked ? Math.min(wait, 285_000) : wait);
+                    }
+                }
+            }
+        }
+        return failures;
     }
 
     private void waitFor(long delay) throws InterruptedException {
         long until = SystemClock.elapsedRealtime() + delay;
-        synchronized (wake) {
-            while (!stopping && SystemClock.elapsedRealtime() < until)
-                wake.wait(Math.max(1, until - SystemClock.elapsedRealtime()));
+        try (var retry = new SessionWakeup(this, wake)) {
+            if (online() && !idlePaused()) retry.schedule(until, false);
+            synchronized (wake) {
+                while (!stopping && SystemClock.elapsedRealtime() < until)
+                    wake.wait(Math.max(1, until - SystemClock.elapsedRealtime()));
+            }
         }
     }
 
@@ -406,18 +558,26 @@ public final class CnSessionService extends Service {
         return power.isDeviceIdleMode() && !power.isIgnoringBatteryOptimizations(getPackageName());
     }
 
-    private void networkChanged() {
+    synchronized void networkChanged() {
         Network active = connectivity.getActiveNetwork();
-        if (!java.util.Objects.equals(network, active)) {
-            network = active;
-            var current = connection;
-            if (current != null) current.cancel("NETWORK_CHANGED");
+        var caps = connectivity.getNetworkCapabilities(active);
+        int type = SessionRecovery.transport(caps);
+        var reason = SessionRecovery.change(transport, type);
+        boolean replaced = !java.util.Objects.equals(network, active);
+        boolean available = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        boolean validationChanged = available != validated;
+        validated = available;
+        network = active;
+        if (type >= 0) transport = type;
+        if (!available || idlePaused()) connectionLog.reset();
+        var current = connection;
+        if (current != null) {
+            if (!available || replaced || reason == SessionRecovery.Reason.TRANSPORT) current.cancel("NETWORK_CHANGED");
+            else if (idlePaused()) current.cancel("DEVICE_IDLE");
         }
-        if (idlePaused()) {
-            var current = connection;
-            if (current != null) current.cancel("DEVICE_IDLE");
-        }
-        synchronized (wake) { wake.notifyAll(); }
+        if (replaced || validationChanged || reason == SessionRecovery.Reason.TRANSPORT) requestRecovery(reason);
+        else if (idlePaused()) synchronized (wake) { wake.notifyAll(); }
     }
 
     // Sync persistence is intentional: state must survive a process exit before proceeding.
@@ -430,6 +590,7 @@ public final class CnSessionService extends Service {
     private void stopConnection(String reason) {
         if ("none".equals(stopReason) || "USER_STOP".equals(reason)) stopReason = reason;
         stopping = true;
+        connectionLog.reset();
         var current = connection;
         if (current != null) current.cancel(reason);
         synchronized (wake) { wake.notifyAll(); }
@@ -439,6 +600,7 @@ public final class CnSessionService extends Service {
     @Override public void onDestroy() {
         if (active == this) active = null;
         stopConnection("SERVICE_DESTROYED");
+        deepSleep.close();
         if (callbackRegistered) connectivity.unregisterNetworkCallback(networkCallback);
         if (idleReceiverRegistered) unregisterReceiver(idleReceiver);
         super.onDestroy();

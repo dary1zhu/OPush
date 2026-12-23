@@ -46,12 +46,16 @@ public class CnNotificationReceiptTest {
     }
 
     @Test @Config(sdk = 32)
-    public void disabledEnhancedTargetCannotPostOrCommitProgress() throws Exception {
+    public void disabledEnhancedTargetCommitsWithoutPostingOrReplaying() throws Exception {
         Context context = readyContext();
         enhancedResult = -1;
-        assertThrows(ProtocolException.class, () -> CnNotificationReceipt.receivePlaintext(context,
-                push(10, "1", SdkRegistrationResearch.CLIENT), -1));
-        assertTrue(context.getSharedPreferences(CnNotificationReceipt.STATE, 0).getAll().isEmpty());
+        byte[] message = push(10, "1", SdkRegistrationResearch.CLIENT);
+        var receipt = CnNotificationReceipt.receivePlaintext(context, message, -1);
+        assertFalse(receipt.posted);
+        assertEquals("suppressed", receipt.deliveryMode);
+        assertEquals(10, context.getSharedPreferences(CnNotificationReceipt.STATE, 0).getInt("cursor", -1));
+        enhancedResult = 1;
+        assertTrue(CnNotificationReceipt.receivePlaintext(context, message, -1).duplicate);
         assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
     }
 
@@ -63,14 +67,16 @@ public class CnNotificationReceiptTest {
         }
     }
     @Test @Config(sdk = 35)
-    public void deniedRuntimePermissionCannotPostOrAdvanceCursor() throws Exception {
+    public void deniedRuntimePermissionSuppressesDisplayAndAdvancesCursor() throws Exception {
         Context context = readyContext();
         Shadows.shadowOf(RuntimeEnvironment.getApplication())
                 .denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
         ProtocolException failure = assertThrows(ProtocolException.class,
                 () -> CnNotificationReceipt.post(context, "synthetic", "synthetic"));
         assertEquals("NOTIFICATION_PERMISSION_REQUIRED", failure.getMessage());
-        assertTrue(context.getSharedPreferences(CnNotificationReceipt.STATE, 0).getAll().isEmpty());
+        var receipt = CnNotificationReceipt.receivePlaintext(context, push(10, "1", SdkRegistrationResearch.CLIENT), -1);
+        assertFalse(receipt.posted);
+        assertEquals(10, receipt.cursor);
         assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
     }
 

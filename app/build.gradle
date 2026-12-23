@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application'
 }
 
-def opushVersion = providers.gradleProperty('opushVersionName').orElse('1.0.9').get()
+def opushVersion = providers.gradleProperty('opushVersionName').orElse('1.0.11').get()
 if (!(opushVersion ==~ /[1-9][0-9]{0,4}\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)/)) {
     throw new GradleException('Expected major.minor.patch with major 1–99999 and minor and patch 0–99')
 }
@@ -58,13 +58,8 @@ android {
     }
     buildTypes {
         release {
-            if (project.hasProperty('mcsSetupValidation')) applicationIdSuffix '.setupvalidation'
-            if (project.hasProperty('mcsDexFreeValidation')) applicationIdSuffix '.dexfreevalidation'
-            if (project.hasProperty('mcsSdkValidation')) applicationIdSuffix '.sdkvalidation'
             debuggable false
             minifyEnabled false
-            if (project.hasProperty('mcsSetupValidation') || project.hasProperty('mcsDexFreeValidation')
-                    || project.hasProperty('mcsSdkValidation')) signingConfig signingConfigs.debug
             buildConfigField 'String', 'RESEARCH_PROXY_HOST', '\"\"'
             buildConfigField 'int', 'RESEARCH_PROXY_PORT', '8080'
         }
@@ -155,12 +150,20 @@ afterEvaluate {
             .configureEach { dependsOn(runtimeAbi) }
 }
 
+androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
+    if (variant.applicationId.get() != 'com.coloros.mcs' || android.buildTypes.release.signingConfig != null ||
+            project.hasProperty('android.injected.signing.store.file')) {
+        throw new GradleException('Build com.coloros.mcs unsigned and sign it with sign-release.sh')
+    }
+}
+
 // Inspect the actual artifact: source-set asset exclusions alone are insufficient.
 def verifyDexFreeRelease = tasks.register('verifyDexFreeRelease') {
     dependsOn 'packageRelease', 'compileReleaseJavaWithJavac'
     doLast {
         def apks = fileTree(layout.buildDirectory.dir('outputs/apk/release')).matching { include '*.apk' }.files
-        if (apks.isEmpty()) throw new GradleException('Release APK missing')
+        if (apks.size() != 1 || apks.first().name != 'app-release-unsigned.apk')
+            throw new GradleException('Expected a single unsigned release APK')
         apks.each { apk ->
             new java.util.zip.ZipFile(apk).withCloseable { zip ->
                 zip.entries().each { entry ->

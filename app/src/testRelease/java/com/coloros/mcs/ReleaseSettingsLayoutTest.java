@@ -157,8 +157,13 @@ public class ReleaseSettingsLayoutTest {
                 java.time.Duration.ofMillis(ReleaseUi.MOTION_PAGE_MS + 120L));
     }
 
+    static CharSequence displayedText(View view) {
+        if (view instanceof org.tiqian.android.view.CjkTextView body) return body.getContent().getContent().getText();
+        return view instanceof TextView text ? text.getText() : "";
+    }
+
     private static View text(View root, String value) {
-        return find(root, view -> view instanceof TextView text && value.contentEquals(text.getText()));
+        return find(root, view -> value.contentEquals(displayedText(view)));
     }
 
     private static CompoundButton toggle(View root, String value) {
@@ -168,8 +173,8 @@ public class ReleaseSettingsLayoutTest {
         return (CompoundButton) view;
     }
 
-    private static int count(View view, String value) {
-        int total = view instanceof TextView text && value.contentEquals(text.getText()) ? 1 : 0;
+    static int count(View view, String value) {
+        int total = value.contentEquals(displayedText(view)) ? 1 : 0;
         if (view instanceof ViewGroup group) {
             for (int index = 0; index < group.getChildCount(); index++)
                 total += count(group.getChildAt(index), value);

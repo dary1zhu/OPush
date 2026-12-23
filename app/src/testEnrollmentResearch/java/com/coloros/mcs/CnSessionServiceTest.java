@@ -12,6 +12,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 32)
@@ -35,10 +36,140 @@ public class CnSessionServiceTest {
         } finally { controller.destroy(); }
     }
 
-    @Test public void retryBackoffIsBoundedAndStopsAfterRepeatedTransportFailures() {
-        assertArrayEquals(new long[]{5000, 10000, 20000, 40000, 60000, -1, -1},
-                java.util.stream.IntStream.rangeClosed(1, 7).mapToLong(CnSessionService::retryDelay).toArray());
-        assertThrows(IllegalArgumentException.class, () -> CnSessionService.retryDelay(0));
+    @Test public void screenBroadcastAdvancesRetryAndLeavesActiveSocketAlone() throws Exception {
+        var controller = Robolectric.buildService(CnSessionService.class).create();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (var socket = new java.net.Socket()) {
+            var service = controller.get();
+            ConnectionLogTest.setValidated(service, true);
+            service.registerSessionEvents();
+            var control = new CnSessionConnection.Control();
+            control.attach(socket);
+            ReflectionHelpers.setField(service, "connection", control);
+            service.sendBroadcast(new Intent(Intent.ACTION_SCREEN_ON));
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertFalse(socket.isClosed());
+            assertNull(ReflectionHelpers.getField(service, "pendingRecovery"));
+            ReflectionHelpers.setField(service, "connection", null);
+            var battery = service.getSystemService(android.os.BatteryManager.class);
+            Shadows.shadowOf(battery).setIsCharging(true);
+            SessionRecovery recovery = ReflectionHelpers.getField(service, "recovery");
+            long now = android.os.SystemClock.elapsedRealtime();
+            for (int index = 0; index < 3; index++) {
+                recovery.started(now);
+                recovery.request(now, SessionRecovery.Reason.FAILURE, 0, true, false);
+            }
+            recovery.started(now);
+            var retry = executor.submit(() -> {
+                service.awaitRecovery(SessionRecovery.Reason.FAILURE, 4);
+                return true;
+            });
+            var state = service.getSharedPreferences(CnSessionService.STATE, 0);
+            long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+            while (state.getLong("retry_delay_ms", 0) == 0 && System.nanoTime() < end) Thread.sleep(10);
+            assertTrue(state.getLong("retry_delay_ms", 0) > 0);
+            service.sendBroadcast(new Intent(Intent.ACTION_SCREEN_ON));
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertTrue(retry.get(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, state.getLong("retry_delay_ms", -1));
+        } finally {
+            executor.shutdownNow();
+            controller.destroy();
+        }
+    }
+
+    @Test public void actualStartsDriveBothFrequencyLimits() {
+        var policy = new SessionRecovery();
+        for (int count = 0; count < 4; count++) {
+            long now = count * 1000L;
+            policy.started(now);
+            assertEquals(now + (count == 3 ? 60_000 : 0),
+                    policy.request(now, SessionRecovery.Reason.FAILURE, 0, true, false));
+        }
+        policy.started(63_000);
+        assertEquals(243_000, policy.request(63_000, SessionRecovery.Reason.FAILURE, 0, true, false));
+        assertEquals(243_000, policy.request(64_000, SessionRecovery.Reason.SCREEN, 0, true, false));
+        policy.started(243_000);
+        assertEquals(243_000, policy.request(243_000, SessionRecovery.Reason.FAILURE, 0, true, false));
+    }
+
+    @Test public void unvalidatedBurstWaitsAndOnlyEarlierRequestsReplaceDeadline() {
+        var policy = new SessionRecovery();
+        for (int count = 0; count < 4; count++) {
+            policy.started(count);
+            policy.request(count, SessionRecovery.Reason.FAILURE, 0, false, false);
+        }
+        assertEquals(285_003, policy.request(10, SessionRecovery.Reason.NETWORK, 0, true, false));
+        assertEquals(285_003, policy.request(20, SessionRecovery.Reason.SCREEN, 600_000, true, false));
+        assertEquals(30, policy.request(30, SessionRecovery.Reason.SCREEN, 0, true, false));
+    }
+
+    @Test public void transportSwitchAdvancesPendingRetryButRespectsBattery() {
+        var policy = new SessionRecovery();
+        policy.started(0);
+        assertEquals(SessionRecovery.Reason.NETWORK, SessionRecovery.change(1, 1));
+        assertEquals(SessionRecovery.Reason.NETWORK, SessionRecovery.change(1, -1));
+        assertEquals(SessionRecovery.Reason.TRANSPORT, SessionRecovery.change(1, 0));
+        assertEquals(285_000, policy.request(0, SessionRecovery.Reason.FAILURE, 0, true, true));
+        assertEquals(285_000, policy.request(1, SessionRecovery.Reason.TRANSPORT, 300_000, true, true));
+        assertEquals(2, policy.request(2, SessionRecovery.Reason.TRANSPORT, 0, true, true));
+    }
+
+    @Test public void repeatedEventsDoNotCountAsConnectionStarts() {
+        var policy = new SessionRecovery();
+        policy.started(0);
+        for (int count = 0; count < 10; count++)
+            assertEquals(10, policy.request(10, SessionRecovery.Reason.SCREEN, 0, true, false));
+        policy.started(11);
+        assertEquals(12, policy.request(12, SessionRecovery.Reason.FAILURE, 0, true, false));
+    }
+
+    @Test public void batteryLimitsApplyOnlyWhenDischargingWithKnownLevel() {
+        assertEquals(600_000, SessionRecovery.batteryDelay(false, 10));
+        assertEquals(300_000, SessionRecovery.batteryDelay(false, 11));
+        assertEquals(300_000, SessionRecovery.batteryDelay(false, 20));
+        assertEquals(0, SessionRecovery.batteryDelay(false, 21));
+        assertEquals(0, SessionRecovery.batteryDelay(true, 5));
+        assertEquals(0, SessionRecovery.batteryDelay(false, Integer.MIN_VALUE));
+    }
+
+    @Test public void deepSleepMatchesLocalMinuteBoundariesAndNetworkStates() {
+        assertFalse(SessionDeepSleep.inWindow(java.time.LocalTime.of(0, 30, 59)));
+        assertTrue(SessionDeepSleep.inWindow(java.time.LocalTime.of(0, 31)));
+        assertTrue(SessionDeepSleep.inWindow(java.time.LocalTime.of(6, 29)));
+        assertFalse(SessionDeepSleep.inWindow(java.time.LocalTime.of(6, 30)));
+        for (int state = 0; state <= 6; state++)
+            assertEquals(state >= 1 && state <= 5, SessionDeepSleep.restricted(state));
+    }
+
+    @Test public void deepSleepRequiresOptInAndUnlockClearsOnlyStateFour() {
+        Context context = RuntimeEnvironment.getApplication();
+        var resolver = context.getContentResolver();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var prefs = context.getSharedPreferences(SmartHeartbeat.STATE, 0);
+        prefs.edit().clear().commit();
+        android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 4);
+        try (var sleep = new SessionDeepSleep(context, calls::incrementAndGet)) {
+            sleep.observe();
+            sleep.unlocked();
+            assertEquals(0, calls.get());
+            prefs.edit().putBoolean(SessionDeepSleep.ENABLED, true).commit();
+            sleep.observe();
+            sleep.unlocked();
+            sleep.unlocked();
+            assertEquals(1, calls.get());
+            android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 2);
+            sleep.onChange(false);
+            sleep.unlocked();
+            assertEquals(1, calls.get());
+            android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 0);
+            sleep.onChange(false);
+            sleep.onChange(false);
+            assertEquals(2, calls.get());
+        } finally {
+            prefs.edit().clear().commit();
+            android.provider.Settings.System.putInt(resolver, SessionDeepSleep.SETTING, 0);
+        }
     }
 
     @Test public void missingOwnEnrollmentCannotOpenSessionOrChangeOldAttempt() throws Exception {

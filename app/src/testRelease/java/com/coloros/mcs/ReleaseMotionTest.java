@@ -347,7 +347,7 @@ public class ReleaseMotionTest {
         try {
             var root = activity.getWindow().getDecorView();
             var headline = (TextView) ReflectionHelpers.getField(activity, "statusHeadline");
-            var description = (TextView) ReflectionHelpers.getField(activity, "statusDescription");
+            var description = (org.tiqian.android.view.CjkTextView) ReflectionHelpers.getField(activity, "statusDescription");
             assertNotNull(headline);
             assertNotNull(description);
             assertEquals("正在建立连接", headline.getText().toString());

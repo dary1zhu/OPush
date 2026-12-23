@@ -3,7 +3,6 @@ package com.coloros.mcs;
 import static org.junit.Assert.*;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.TextView;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -72,8 +71,8 @@ public class ReleaseIconRefreshTest {
         return null;
     }
 
-    private TextView text(View view, String value) {
-        if (view instanceof TextView text && value.contentEquals(text.getText())) return text;
+    private View text(View view, String value) {
+        if (value.contentEquals(ReleaseSettingsLayoutTest.displayedText(view))) return view;
         if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) {
             var found = text(group.getChildAt(i), value);
             if (found != null) return found;

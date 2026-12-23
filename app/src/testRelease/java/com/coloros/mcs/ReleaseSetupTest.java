@@ -24,10 +24,8 @@ public class ReleaseSetupTest {
         controller.get().getPreferences(0).edit().putInt("release_console_tab", 0).commit();
         controller.create();
         try {
-            var matches = new java.util.ArrayList<android.view.View>();
-            controller.get().getWindow().getDecorView().findViewsWithText(matches,
-                    "HTTPDNS · 域名解析失败（UnknownHostException）", android.view.View.FIND_VIEWS_WITH_TEXT);
-            assertEquals(1, matches.size());
+            assertEquals(1, ReleaseSettingsLayoutTest.count(controller.get().getWindow().getDecorView(),
+                    "HTTPDNS · 域名解析失败（UnknownHostException）"));
         } finally {
             controller.destroy();
         }

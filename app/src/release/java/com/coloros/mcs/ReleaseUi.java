@@ -59,6 +59,7 @@ class ReleaseUi {
     final int STONE_EDGE;
     final int GHOST_OUTLINE;
     final Context context;
+    private final TiqianText paragraphs;
     final float density;
     protected Typeface regular;
     protected Typeface medium;
@@ -116,6 +117,7 @@ class ReleaseUi {
         mono = font("monospace", Typeface.NORMAL);
         monoMedium = font("monospace", Typeface.BOLD);
         try { regular = context.getResources().getFont(R.font.geist); } catch (RuntimeException ignored) { }
+        paragraphs = new TiqianText(regular);
         try {
             medium = Build.VERSION.SDK_INT >= 28 ? Typeface.create(regular, 500, false)
                     : Typeface.create(regular, Typeface.NORMAL);
@@ -177,6 +179,10 @@ class ReleaseUi {
 
     TextView body(CharSequence value) {
         return text(value, 15, INK, regular);
+    }
+
+    org.tiqian.android.view.CjkTextView body(String value, int sizeSp, int extraPx) {
+        return paragraphs.body(context, value, sizeSp, MUTED, extraPx);
     }
 
     TextView muted(CharSequence value) {
@@ -658,13 +664,13 @@ class ReleaseUi {
         return scroll;
     }
 
-    LinearLayout rowHeader(CharSequence title, CharSequence subtitle, View trailing) {
+    LinearLayout rowHeader(CharSequence title, View subtitle, View trailing) {
         var row = horizontal();
         var copy = vertical();
         copy.addView(sectionTitle(title));
-        if (subtitle != null && subtitle.length() > 0) {
+        if (subtitle != null) {
             copy.addView(gap(4));
-            copy.addView(muted(subtitle));
+            copy.addView(subtitle);
         }
         row.addView(copy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (trailing != null) row.addView(trailing, new LinearLayout.LayoutParams(
@@ -687,10 +693,9 @@ class ReleaseUi {
         copy.addView(heading);
         if (description != null && !description.isEmpty()) {
             copy.addView(gap(7));
-            var note = muted(description);
+            var note = body(description, 12, 0);
             note.setMaxLines(3);
             copy.addView(note);
-            note.setTextSize(12);
         }
         row.addView(copy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (trailing != null) {

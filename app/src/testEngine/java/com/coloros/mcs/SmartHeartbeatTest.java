@@ -9,122 +9,70 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 32)
 public class SmartHeartbeatTest {
-    @Test public void warmsUpThenProbesByScreenState() {
-        var policy = new SmartHeartbeat();
-        for (int i = 0; i < 7; i++) policy.success(SmartHeartbeat.MIN, false, 100);
-        assertEquals(SmartHeartbeat.MIN, policy.interval);
-        policy.success(SmartHeartbeat.MIN, false, 100);
-        assertEquals(265_000, policy.interval(false, 100));
-        for (int i = 0; i < 5; i++) policy.success(265_000, true, 100);
-        assertEquals(295_000, policy.interval);
-        assertEquals(265_000, policy.interval(true, 100));
-        assertEquals(295_000, policy.interval(false, 100));
-    }
+    private android.content.Context context;
+    private android.net.Network network;
 
-    @Test public void cappedBrightScreenSuccessDoesNotTrainUntestedLongInterval() {
-        var policy = new SmartHeartbeat();
-        policy.warmup = 3;
-        policy.interval = 400_000;
-        for (int i = 0; i < 20; i++) policy.success(265_000, true, 100);
-        assertEquals(400_000, policy.interval);
-        assertEquals(0, policy.successes);
-    }
-
-    @Test public void twoFailedProbesBackOffWithSafetyMarginAndStableFailureRestarts() {
-        var policy = new SmartHeartbeat();
-        policy.interval = 355_000;
-        policy.timeout(355_000, 100);
-        assertEquals(355_000, policy.interval);
-        policy.timeout(355_000, 100);
-        assertEquals(290_000, policy.interval);
-        assertTrue(policy.stable);
-        policy.timeout(290_000, 200);
-        policy.timeout(290_000, 200);
-        assertEquals(SmartHeartbeat.MIN, policy.interval);
-        assertFalse(policy.stable);
-    }
-
-    @Test public void cappedIntervalFailureAlsoResetsLearnedLongInterval() {
-        var policy = new SmartHeartbeat();
-        policy.interval = 400_000;
-        policy.timeout(265_000, 100);
-        policy.timeout(265_000, 100);
-        assertEquals(SmartHeartbeat.MIN, policy.interval);
-    }
-
-    @Test public void successfulStableProbeClearsTransientFailure() {
-        var policy = new SmartHeartbeat();
-        policy.warmup = 3;
-        policy.interval = 400_000;
-        policy.stable = true;
-        policy.timeout(400_000, 100);
-        policy.success(400_000, false, 200);
-        policy.timeout(400_000, 300);
-        assertEquals(400_000, policy.interval);
-        assertTrue(policy.stable);
-    }
-
-    @Test public void sleepProbesStopAtMaximumAndExpireOnlyWhileScreenOff() {
-        var policy = new SmartHeartbeat();
-        policy.warmup = 3;
-        for (int i = 0; i < 60; i++) policy.success(policy.interval, false, 100);
-        assertEquals(SmartHeartbeat.MAX, policy.interval);
-        assertTrue(policy.stable);
-        policy.interval = 400_000;
-        assertEquals(265_000, policy.interval(true, SmartHeartbeat.EXPIRES + 101));
-        assertTrue(policy.stable);
-        assertEquals(445_000, policy.interval(false, SmartHeartbeat.EXPIRES + 101));
-        assertFalse(policy.stable);
-    }
-
-    @Test public void historySurvivesReconnectButDoesNotMixNetworksOrBoots() {
-        var context = org.robolectric.RuntimeEnvironment.getApplication();
-        context.getSharedPreferences(SmartHeartbeat.STATE, 0).edit().clear().commit();
+    @org.junit.Before public void prepare() {
+        context = org.robolectric.RuntimeEnvironment.getApplication();
+        context.getSharedPreferences(SmartHeartbeat.STATE, 0).edit().clear()
+                .putBoolean("heart_beat_intelligent_switch", true).commit();
         android.provider.Settings.Global.putInt(context.getContentResolver(), "boot_count", 1);
-        var network = org.robolectric.shadows.ShadowNetwork.newInstance(42);
-        var history = new SmartHeartbeat.History(context, network);
-        history.policy.interval = 400_000;
-        history.policy.stable = true;
-        history.policy.failures = 1;
-        history.policy.successes = 4;
-        history.save(100);
-        var restored = new SmartHeartbeat.History(context, network).policy;
-        assertEquals(400_000, restored.interval);
-        assertTrue(restored.stable);
-        assertEquals(1, restored.failures);
-        assertEquals(4, restored.successes);
-        assertEquals(SmartHeartbeat.MIN, restored.interval(false, 100));
-        assertEquals(SmartHeartbeat.MIN, new SmartHeartbeat.History(context, org.robolectric.shadows.ShadowNetwork.newInstance(43)).policy.interval);
+        network = org.robolectric.shadows.ShadowNetwork.newInstance(42);
+    }
+
+    @Test public void unconfiguredWifiUsesOrdinaryWindowEvenWithCachedInterval() {
+        new SmartHeartbeat(context, network, true).timeout(1);
+        context.getSharedPreferences(SmartHeartbeat.STATE, 0).edit().remove("heart_beat_intelligent_switch").commit();
+        var policy = new SmartHeartbeat(context, network, true);
+        assertFalse(policy.enabled(true));
+        assertEquals(285_000, policy.interval(true));
+        assertEquals(285_000, policy.interval(false));
+    }
+
+    @Test public void screenOffIntelligenceRequiresItsOwnSwitch() {
+        var policy = new SmartHeartbeat(context, network, true);
+        assertEquals(300_000, policy.interval(true));
+        assertEquals(285_000, policy.interval(false));
+        context.getSharedPreferences(SmartHeartbeat.STATE, 0).edit()
+                .putBoolean("offScreenHasIntelligentHeartBeatCloudConfigOpened", true).commit();
+        assertEquals(300_000, new SmartHeartbeat(context, network, true).interval(false));
+    }
+
+    @Test public void wifiStepsDownOnlyOnTimeoutAndKeepsItsFloorAcrossReconnects() {
+        for (int count = 0; count < 18; count++) {
+            var policy = new SmartHeartbeat(context, network, true);
+            assertEquals(Math.max(150_000, 300_000 - count * 10_000), policy.interval(true));
+            policy.timeout(count);
+        }
+        assertEquals(150_000, new SmartHeartbeat(context, network, true).interval(true));
+    }
+
+    @Test public void ordinaryHeartbeatDoesNotConsumeOrOverwriteWifiLearning() {
+        new SmartHeartbeat(context, network, true).timeout(1);
+        var ordinary = new SmartHeartbeat(context, network, false);
+        ordinary.timeout(2);
+        assertEquals(285_000, ordinary.interval(true));
+        assertEquals(290_000, new SmartHeartbeat(context, network, true).interval(true));
+    }
+
+    @Test public void historyDoesNotMixNetworksOrBoots() {
+        new SmartHeartbeat(context, network, true).timeout(1);
+        var other = org.robolectric.shadows.ShadowNetwork.newInstance(43);
+        assertEquals(300_000, new SmartHeartbeat(context, other, true).interval(true));
         android.provider.Settings.Global.putInt(context.getContentResolver(), "boot_count", 2);
-        assertEquals(SmartHeartbeat.MIN, new SmartHeartbeat.History(context, network).policy.interval);
+        assertEquals(300_000, new SmartHeartbeat(context, network, true).interval(true));
     }
 
-    @Test public void historyIsBoundedAndCorruptRecordsDoNotBlockConnection() {
-        var context = org.robolectric.RuntimeEnvironment.getApplication();
+    @Test public void historyIsBoundedAndInvalidRecordsAreIgnored() {
         var preferences = context.getSharedPreferences(SmartHeartbeat.STATE, 0);
-        preferences.edit().clear().commit();
-        android.provider.Settings.Global.putInt(context.getContentResolver(), "boot_count", 1);
-        for (int i = 0; i < 25; i++) new SmartHeartbeat.History(context, org.robolectric.shadows.ShadowNetwork.newInstance(i + 1)).save(i);
-        assertEquals(20, preferences.getAll().size());
-        var network = org.robolectric.shadows.ShadowNetwork.newInstance(99);
-        preferences.edit().putString("1:" + network.getNetworkHandle(), "invalid").commit();
-        assertEquals(SmartHeartbeat.MIN, new SmartHeartbeat.History(context, network).policy.interval);
-    }
-
-    @Test public void hourlyReconnectDoesNotPreventProbingLongerIntervals() {
-        var context = org.robolectric.RuntimeEnvironment.getApplication();
-        context.getSharedPreferences(SmartHeartbeat.STATE, 0).edit().clear().commit();
-        android.provider.Settings.Global.putInt(context.getContentResolver(), "boot_count", 1);
-        var network = org.robolectric.shadows.ShadowNetwork.newInstance(42);
-        var history = new SmartHeartbeat.History(context, network);
-        history.policy.interval = 535_000;
-        history.policy.warmup = 3;
-        for (int i = 0; i < 4; i++) history.policy.success(535_000, false, 100);
-        history.save(100);
-        var restored = new SmartHeartbeat.History(context, network).policy;
-        for (int i = 0; i < 3; i++) restored.success(SmartHeartbeat.MIN, false, 200);
-        assertEquals(535_000, restored.interval(false, 200));
-        restored.success(535_000, false, 300);
-        assertEquals(SmartHeartbeat.MAX, restored.interval(false, 300));
+        for (int index = 1; index <= 25; index++) {
+            var other = org.robolectric.shadows.ShadowNetwork.newInstance(index);
+            new SmartHeartbeat(context, other, true).timeout(index);
+        }
+        assertEquals(21, preferences.getAll().size());
+        for (String invalid : new String[]{"invalid", "{\"interval\":120000}", "{\"interval\":275000}"}) {
+            preferences.edit().putString("1:" + network.getNetworkHandle(), invalid).commit();
+            assertEquals(300_000, new SmartHeartbeat(context, network, true).interval(true));
+        }
     }
 }

@@ -272,8 +272,18 @@ final class CnNotificationReceipt {
                                 image = NotificationImage.load(notification.logoUrl);
                                 smallImage = notification.logoUrl.equals(notification.optionIconUrl)
                                         ? NotificationImage.small(image) : NotificationImage.small(notification.optionIconUrl);
-                                publication = post(context, notification, tag, id, image, smallImage,
-                                        new NotificationClickContext(push.sequence, push.messageId));
+                                try {
+                                    publication = post(context, notification, tag, id, image, smallImage,
+                                            new NotificationClickContext(push.sequence, push.messageId));
+                                } catch (ProtocolException failure) {
+                                    String reason = failure.getMessage();
+                                    if (!"NOTIFICATIONS_DISABLED".equals(reason)
+                                            && !"NOTIFICATION_PERMISSION_REQUIRED".equals(reason)
+                                            && !"NOTIFICATION_TARGET_MISSING".equals(reason)
+                                            && !"NOTIFICATION_SLOT_PUBLISHER_UNAVAILABLE".equals(reason)) throw failure;
+                                    allowed = false;
+                                    ServiceEventLog.recordNotificationSuppressed(context, app, push.sequence, reason);
+                                }
                             }
                         } else {
                             SdkDataCallback.deliver(context, push, message.data);
@@ -333,7 +343,7 @@ final class CnNotificationReceipt {
             case "NOTIFICATION_DUPLICATE", "NOTIFICATION_REQUIRED_FIELD", "DATA_PROTO_DUPLICATE",
                     "DATA_PROTO_REQUIRED_FIELD", "DATA_PROTO_TYPE", "REVOKE_PROTO_DUPLICATE",
                     "DATA_EXTENSION_UNSUPPORTED", "NOTIFICATION_ROUTING_UNSUPPORTED",
-                    "DATA_ROUTING_UNSUPPORTED" -> true;
+                    "DATA_ROUTING_UNSUPPORTED", "DATA_CALLBACK_SERVICE_UNAVAILABLE" -> true;
             default -> false;
         });
     }

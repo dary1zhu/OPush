@@ -48,7 +48,7 @@ public class ReleaseDashboardStateTest {
         var state = ReleaseDashboardState.read(context);
         assertEquals(2, state.integratedAppCount());
         assertEquals(1, state.registeredAppCount());
-        assertEquals(4, state.clients.size());
+        assertEquals(3, state.clients.size());
     }
 
     @Test public void corruptOrMismatchedPartitionIsNotGuessed() throws Exception {
@@ -332,16 +332,13 @@ public class ReleaseDashboardStateTest {
         assertEquals(1, state.filtered(ReleaseDashboardState.ClientFilter.UNREGISTERED).size());
     }
 
-    @Test public void missingSdkEntryPreservesHistoryButDoesNotCountAsActive() throws Exception {
+    @Test public void missingPackageStaysOutOfDashboardWithoutErasingHistory() throws Exception {
         ClientRegistrationStore.state(context, APP).edit()
                 .putString("result", "APP_REGISTRATION_ACCEPTED")
                 .putString("registration_id", "abcdef123456").commit();
         var before = ClientRegistrationStore.state(context, APP).getAll();
         var state = ReleaseDashboardState.read(context);
-        assertEquals(1, state.clients.size());
-        assertTrue(state.clients.get(0).accepted());
-        assertFalse(state.clients.get(0).supported());
-        assertEquals("接入异常", state.clients.get(0).stateLabel());
+        assertTrue(state.clients.isEmpty());
         assertEquals(0, state.activeClients());
         assertEquals(before, ClientRegistrationStore.state(context, APP).getAll());
     }

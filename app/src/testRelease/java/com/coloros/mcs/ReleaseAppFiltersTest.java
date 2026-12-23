@@ -7,7 +7,6 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.TextView;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -114,7 +113,7 @@ public class ReleaseAppFiltersTest {
     }
 
     private View text(View view, String label) {
-        if (view instanceof TextView text && label.contentEquals(text.getText())) return view;
+        if (label.contentEquals(ReleaseSettingsLayoutTest.displayedText(view))) return view;
         if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) {
             var found = text(group.getChildAt(i), label);
             if (found != null) return found;

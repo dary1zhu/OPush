@@ -85,7 +85,7 @@ public final class ReleaseActivity extends Activity {
     private TextView navigationStatusGlyph;
     private TextView pageTitle;
     private TextView statusHeadline;
-    private TextView statusDescription;
+    private org.tiqian.android.view.CjkTextView statusDescription;
     private boolean suppressingDelegationToggle;
     private boolean appearanceRecreatePending;
     private int headerLineGeneration;
@@ -684,9 +684,9 @@ public final class ReleaseActivity extends Activity {
         copy.addView(statusHeadline);
         String descriptionText = state.sessionDescription();
         if (statusDescription == null) {
-            statusDescription = ui.muted(descriptionText);
-        } else if (!descriptionText.contentEquals(statusDescription.getText())) {
-            statusDescription.setText(descriptionText);
+            statusDescription = ui.body(descriptionText, 13, 0);
+        } else {
+            TiqianTextKt.updateBody(statusDescription, descriptionText);
         }
         if (statusDescription.getParent() instanceof ViewGroup oldParent)
             oldParent.removeView(statusDescription);
@@ -755,7 +755,7 @@ public final class ReleaseActivity extends Activity {
 
         if (!state.deviceEnrolled || !"SETUP_COMPLETE".equals(state.setupStatus)) {
             var setup = ui.card();
-            setup.addView(ui.rowHeader("完成设备登记与连接", setupDescription(state),
+            setup.addView(ui.rowHeader("完成设备登记与连接", ui.body(setupDescription(state), 13, 0),
                     ui.badge("需要操作", ui.WARNING_SOFT, ui.WARNING)));
             setup.addView(ui.gap(14));
             var configure = ui.button("完成设备登记并启用", true);
@@ -893,10 +893,13 @@ public final class ReleaseActivity extends Activity {
     }
 
     private void addEmptyAppsMessage(boolean noClients) {
-        var message = ui.muted(noClients
-                ? "未发现声明 OPPO / Heytap 推送接收入口的应用。"
-                : "没有匹配的应用");
+        var message = ui.vertical();
         message.setGravity(Gravity.CENTER);
+        var copy = ui.body(noClients
+                ? "未发现声明 OPPO / Heytap 推送接收入口的应用。"
+                : "没有匹配的应用", 13, 0);
+        TiqianTextKt.centerBody(copy);
+        message.addView(copy, ui.matchWrap());
         message.setPadding(ui.dp(16), ui.dp(24), ui.dp(16), ui.dp(24));
         var params = ui.matchWrap();
         params.weight = 1f;
@@ -1129,52 +1132,37 @@ public final class ReleaseActivity extends Activity {
         String name = applicationName(client);
         identity.addView(ui.applicationIcon(client.app(), name, 54));
         identity.addView(ui.gap(12));
-        identity.addView(ui.rowHeader(name, name.equals(client.app()) ? null : client.app(), clientBadge(client)),
+        identity.addView(ui.rowHeader(name, name.equals(client.app()) ? null : ui.muted(client.app()), clientBadge(client)),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         card.addView(identity);
-        if (client.supported()) {
-            card.addView(ui.divider());
-            card.addView(ui.clientSwitch(R.drawable.ic_client_pause, "暂停推送", null,
-                    client.paused(), client.accepted(), (button, checked) -> runClientAction(() ->
-                            ReleaseClientControls.setPaused(this, client, checked))));
-            card.addView(ui.divider());
-            card.addView(ui.clientSwitch(R.drawable.ic_client_send, "以应用身份推送通知",
-                    "失败时由推送服务发送", !client.notificationsOff(), client.accepted(),
-                    (button, checked) -> runClientAction(() ->
-                            ReleaseClientControls.setNotifications(this, client, checked))));
-            card.addView(ui.divider());
-            zygisk.addSwitch(card, ui, this, client.app(), this::renderIfClientDetails);
-            var settings = clientAction(card, "通知设置", R.drawable.ic_settings_bell);
-            settings.setEnabled(client.accepted());
-            settings.setAlpha(client.accepted() ? 1f : .45f);
-            settings.setOnClickListener(view -> {
-                try {
-                    ReleaseClientControls.openSettings(this, client);
-                } catch (Exception failure) {
-                    toast("操作失败：" + failure.getClass().getSimpleName());
-                }
-            });
-            if (!client.pushTime().isEmpty()) {
-                card.addView(ui.label("已设置推送时段"));
-                card.addView(ui.gap(12));
+        card.addView(ui.divider());
+        card.addView(ui.clientSwitch(R.drawable.ic_client_pause, "暂停推送", null,
+                client.paused(), client.accepted(), (button, checked) -> runClientAction(() ->
+                        ReleaseClientControls.setPaused(this, client, checked))));
+        card.addView(ui.divider());
+        card.addView(ui.clientSwitch(R.drawable.ic_client_send, "以应用身份推送通知",
+                "失败时由推送服务发送", !client.notificationsOff(), client.accepted(),
+                (button, checked) -> runClientAction(() ->
+                        ReleaseClientControls.setNotifications(this, client, checked))));
+        card.addView(ui.divider());
+        zygisk.addSwitch(card, ui, this, client.app(), this::renderIfClientDetails);
+        var settings = clientAction(card, "通知设置", R.drawable.ic_settings_bell);
+        settings.setEnabled(client.accepted());
+        settings.setAlpha(client.accepted() ? 1f : .45f);
+        settings.setOnClickListener(view -> {
+            try {
+                ReleaseClientControls.openSettings(this, client);
+            } catch (Exception failure) {
+                toast("操作失败：" + failure.getClass().getSimpleName());
             }
-        } else {
-            card.addView(ui.muted("未检测到推送接收入口，应用可能已卸载或更新。"));
-            card.addView(ui.gap(14));
+        });
+        if (!client.pushTime().isEmpty()) {
+            card.addView(ui.label("已设置推送时段"));
+            card.addView(ui.gap(12));
         }
         addRegistrationId(card, client.registrationId());
-        if (client.supported()) {
-            var reregister = clientAction(card, "注销后重新注册", R.drawable.ic_client_refresh);
-            reregister.setOnClickListener(view -> requestClientReregistration(client));
-        } else {
-            var delete = clientAction(card, "删除本地记录", R.drawable.ic_log_trash);
-            delete.setOnClickListener(view -> runClientAction(() -> {
-                ClientRegistrationStore.deleteMissingClient(this, client.app(),
-                        client.mini(), client.registrationId());
-                lastDashboard = null;
-                closeClientDetails();
-            }));
-        }
+        var reregister = clientAction(card, "注销后重新注册", R.drawable.ic_client_refresh);
+        reregister.setOnClickListener(view -> requestClientReregistration(client));
         content.addView(card, ui.matchWrap());
     }
 
@@ -1186,13 +1174,11 @@ public final class ReleaseActivity extends Activity {
         row.setFocusable(true);
         row.setCompoundDrawablePadding(ui.dp(12));
         if (icon != 0) {
-            boolean destructive = icon == R.drawable.ic_log_trash;
             var leading = getDrawable(icon).mutate();
-            leading.setTint(destructive ? ui.NEGATIVE : ui.ACCENT);
+            leading.setTint(ui.ACCENT);
             var arrow = getDrawable(R.drawable.ic_client_next).mutate();
             arrow.setTint(ui.MUTED);
-            if (destructive) row.setTextColor(ui.NEGATIVE);
-            row.setCompoundDrawablesRelativeWithIntrinsicBounds(leading, null, destructive ? null : arrow, null);
+            row.setCompoundDrawablesRelativeWithIntrinsicBounds(leading, null, arrow, null);
         }
         card.addView(row, ui.matchWrap());
         return row;

@@ -287,6 +287,7 @@ final class ReleaseDashboardState {
                         : signer.contains(",") ? "多重签名已固定" : "签名已固定";
                 boolean supportedClient = supported.contains(app)
                         || SupportedPushApps.installed(context, app);
+                if (!supportedClient) continue;
                 result.add(new Client(app, mini, registrationId, resultValue, accepted,
                         state.getBoolean("reregister_requested", false),
                         state.getBoolean("paused", false),
