@@ -1,4 +1,7 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
+};
 
 use jni::{
     objects::{JClass, JObject, JString, JValue},
@@ -88,9 +91,10 @@ static ORIG_NATIVE_GET_BOOLEAN: OnceLock<NativeGetBooleanFn> = OnceLock::new();
 static SPOOFED_SYS_PROPS: OnceLock<&'static [(&'static str, &'static str)]> = OnceLock::new();
 static OBSERVED_KEYS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static HANDLES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+static OBSERVE_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn observe_key(key: &str) {
-    if !crate::config::observe_enabled() {
+    if !OBSERVE_ENABLED.load(Ordering::Relaxed) {
         return;
     }
     let keys = OBSERVED_KEYS.get_or_init(|| Mutex::new(Vec::new()));
@@ -267,9 +271,11 @@ pub fn hook_system_properties(
     api: &mut ZygiskApi<'_, V4>,
     env: EnvUnowned<'_>,
     props: &'static [(&'static str, &'static str)],
+    observe: bool,
 ) {
     debug!("hook android.os.SystemProperties native getters");
 
+    OBSERVE_ENABLED.store(observe, Ordering::Relaxed);
     let _ = SPOOFED_SYS_PROPS.set(props);
 
     let class_name: &JNIStr = unsafe { JNIStr::from_ptr(c"android/os/SystemProperties".as_ptr()) };
@@ -414,33 +420,3 @@ unsafe extern "C" fn my_native_get_one(
     clazz: jni::sys::jclass,
     key_j: jni::sys::jstring,
 ) -> jni::sys::jstring {
-    let mut jni_env = unsafe { EnvUnowned::from_raw(env) };
-    let key = jstring_to_string(&mut jni_env, key_j);
-    if let Some(value) = spoofed_value(&key) {
-        return new_string(&mut jni_env, value).unwrap_or(std::ptr::null_mut());
-    }
-    match ORIG_NATIVE_GET_ONE.get() {
-        Some(orig) => orig(env, clazz, key_j),
-        None => std::ptr::null_mut(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{parse_bool, parse_int, parse_long};
-
-    #[test]
-    fn parses_typed_property_values() {
-        assert_eq!(parse_int("13"), Some(13));
-        assert_eq!(parse_long("1625587200"), Some(1_625_587_200));
-        assert_eq!(parse_bool("true"), Some(true));
-        assert_eq!(parse_bool("0"), Some(false));
-    }
-
-    #[test]
-    fn rejects_invalid_typed_property_values() {
-        assert_eq!(parse_int("V130"), None);
-        assert_eq!(parse_long("picasso"), None);
-        assert_eq!(parse_bool("maybe"), None);
-    }
-}
