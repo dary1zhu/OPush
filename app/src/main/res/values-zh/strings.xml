@@ -6,4 +6,5 @@
     <string name="poc_refresh">刷新 IPC 诊断</string>
     <string name="poc_clear">测试前清空 IPC 诊断</string>
     <string name="poc_details">包名：%1$s\n系统应用：%2$b\n清单 supportOpenPush：true\n\n%3$s</string>
+    <string name="release_notification_delegation_description">允许以目标应用的身份推送通知</string>
 </resources>

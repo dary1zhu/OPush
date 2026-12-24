@@ -3,13 +3,13 @@ package com.coloros.mcs;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.Outline;
+import android.graphics.Canvas;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.view.View;
-import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -33,6 +33,9 @@ final class ReleaseWallpaperController {
     private View layer;
     private Uri pending;
     private boolean busy;
+    private boolean loading;
+    private boolean loadFailed;
+    private int previewGeneration;
 
     ReleaseWallpaperController(Activity activity, ReleaseUi ui, FrameLayout windowFrame,
             BooleanSupplier appearanceVisible, Runnable onChange) {
@@ -53,21 +56,27 @@ final class ReleaseWallpaperController {
 
     /** The card shown on the appearance settings page. */
     void addCard(LinearLayout host) {
-        var card = ui.vertical();
-        card.addView(ui.sectionTitle("自定义壁纸"));
-        card.addView(ui.gap(10));
+        var card = ui.card();
+        card.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
+        card.addView(ui.settingTitle("自定义壁纸"));
+        card.addView(ui.gap(12));
         if (wallpaper != null) {
             addPreview(card, wallpaper);
-            card.addView(ui.gap(10));
+            card.addView(ui.gap(12));
+        } else {
+            String status = loading ? "正在读取壁纸…" : busy ? "正在处理壁纸…"
+                    : loadFailed ? "无法读取已保存的壁纸" : "当前使用默认背景";
+            card.addView(ui.muted(status), ui.matchWrap());
+            card.addView(ui.gap(14));
         }
         var choose = ui.button(wallpaper == null ? "选择照片" : "更换壁纸", true);
-        choose.setEnabled(!busy);
+        choose.setEnabled(!busy && !loading);
         choose.setOnClickListener(view -> choose());
-        if (wallpaper == null) {
+        if (wallpaper == null && !loadFailed) {
             card.addView(choose, ui.matchWrap());
         } else {
             var reset = ui.button("恢复默认", false);
-            reset.setEnabled(!busy);
+            reset.setEnabled(!busy && !loading);
             reset.setOnClickListener(view -> store(null));
             card.addView(ReleaseDialog.actions(activity, ui, reset, choose), ui.matchWrap());
         }
@@ -75,17 +84,52 @@ final class ReleaseWallpaperController {
     }
 
     private void addPreview(LinearLayout host, Bitmap bitmap) {
-        var thumbnail = image(bitmap, ImageView.ScaleType.CENTER_INSIDE);
-        thumbnail.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                var bounds = new RectF(thumbnail.getDrawable().getBounds());
-                thumbnail.getImageMatrix().mapRect(bounds);
-                outline.setRoundRect(Math.round(bounds.left), Math.round(bounds.top),
-                        Math.round(bounds.right), Math.round(bounds.bottom), ui.dp(12));
-            }
-        });
-        thumbnail.setClipToOutline(true);
+        var thumbnail = new RoundedPreview(activity, ui.dp(12));
+        thumbnail.setImageBitmap(bitmap);
+        thumbnail.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        thumbnail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         host.addView(thumbnail, new LinearLayout.LayoutParams(-1, ui.dp(160)));
+    }
+
+    /**
+     * ImageView configures its drawable matrix after setting its frame. A hardware outline
+     * captured earlier may clip the entire preview to stale or empty bounds. Clip at draw
+     * time, using the same current transform ImageView uses for the bitmap itself.
+     */
+    private static final class RoundedPreview extends ImageView {
+        private final RectF imageBounds = new RectF();
+        private final Path clip = new Path();
+        private final float radius;
+
+        RoundedPreview(Activity activity, float radius) {
+            super(activity);
+            this.radius = radius;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            var drawable = getDrawable();
+            if (drawable == null || drawable.getBounds().isEmpty()) {
+                super.onDraw(canvas);
+                return;
+            }
+            imageBounds.set(drawable.getBounds());
+            getImageMatrix().mapRect(imageBounds);
+            imageBounds.offset(getPaddingLeft(), getPaddingTop());
+            if (imageBounds.isEmpty()) {
+                super.onDraw(canvas);
+                return;
+            }
+            float corner = Math.min(radius, Math.min(imageBounds.width(), imageBounds.height()) / 2f);
+            clip.rewind();
+            clip.addRoundRect(imageBounds, corner, corner, Path.Direction.CW);
+            int saved = canvas.save();
+            try {
+                canvas.clipPath(clip);
+                super.onDraw(canvas);
+            } finally {
+                canvas.restoreToCount(saved);
+            }
+        }
     }
 
     private ImageView image(Bitmap bitmap, ImageView.ScaleType scaleType) {
@@ -112,17 +156,25 @@ final class ReleaseWallpaperController {
     }
 
     void load() {
+        loading = true;
         var context = activity.getApplicationContext();
         WORKER.execute(() -> {
+            Bitmap bitmap = null;
+            boolean failed = false;
             try {
-                var bitmap = ReleaseWallpaper.load(context);
-                if (bitmap != null) activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
-                    update(bitmap);
-                    onChange.run();
-                });
-            } catch (RuntimeException ignored) {
-            } catch (java.io.IOException ignored) { }
+                bitmap = ReleaseWallpaper.load(context);
+            } catch (RuntimeException | java.io.IOException failure) {
+                failed = true;
+            }
+            Bitmap result = bitmap;
+            boolean unreadable = failed;
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                loading = false;
+                loadFailed = unreadable;
+                update(result);
+                onChange.run();
+            });
         });
     }
 
@@ -146,55 +198,66 @@ final class ReleaseWallpaperController {
 
     void preview(Uri photo) {
         pending = photo;
+        int request = ++previewGeneration;
         busy = true;
+        onChange.run();
         var context = activity.getApplicationContext();
         WORKER.execute(() -> {
             Bitmap bitmap = null;
             try {
                 bitmap = ReleaseWallpaper.decode(context, photo);
-            } catch (RuntimeException ignored) {
-            } catch (java.io.IOException ignored) { }
+            } catch (RuntimeException | java.io.IOException ignored) { }
             Bitmap result = bitmap;
             activity.runOnUiThread(() -> {
-                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (activity.isFinishing() || activity.isDestroyed() || request != previewGeneration) return;
                 busy = false;
                 if (!appearanceVisible.getAsBoolean()) {
                     pending = null;
+                    onChange.run();
                     return;
                 }
+                onChange.run();
                 if (result == null) {
                     pending = null;
                     showError("无法读取这张照片，请选择其他照片。");
                 } else {
-                    showPreview(result);
+                    showPreview(result, request);
                 }
             });
         });
     }
 
-    private void showPreview(Bitmap bitmap) {
+    private void showPreview(Bitmap bitmap, int request) {
         var surface = ReleaseDialog.create(activity, ui, "壁纸预览", null);
         addPreview(surface.card, bitmap);
         surface.card.addView(ui.gap(12));
         var replace = ui.button("换一张", false);
         replace.setOnClickListener(view -> {
+            if (request != previewGeneration) return;
+            pending = null;
             surface.dialog.dismiss();
             choose();
         });
         var apply = ui.button("应用壁纸", true);
         apply.setOnClickListener(view -> {
+            if (request != previewGeneration || busy) return;
+            pending = null;
             surface.dialog.dismiss();
             store(bitmap);
         });
-        surface.dialog.setOnDismissListener(dialog -> pending = null);
+        surface.dialog.setOnDismissListener(dialog -> {
+            if (request == previewGeneration) pending = null;
+        });
         surface.card.addView(ReleaseDialog.actions(activity, ui, replace, apply), ui.matchWrap());
         var cancel = ui.button("取消", false);
-        cancel.setOnClickListener(view -> surface.dialog.dismiss());
+        cancel.setOnClickListener(view -> {
+            if (request == previewGeneration) pending = null;
+            surface.dialog.dismiss();
+        });
         surface.card.addView(ui.gap(8));
         surface.card.addView(cancel, ui.matchWrap());
         surface.present();
     }
-
 
     private void store(Bitmap bitmap) {
         busy = true;
@@ -207,6 +270,7 @@ final class ReleaseWallpaperController {
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     busy = false;
+                    loadFailed = false;
                     update(bitmap);
                     onChange.run();
                 });

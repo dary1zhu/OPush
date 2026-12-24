@@ -679,6 +679,46 @@ public class McsMessageDeliveryTest {
         assertEquals(0, notifications().length);
     }
 
+    @Test public void ledgerAboveSoftLimitStillPostsAndCommitsCursorWithoutDroppingUnknownOwners() throws Exception {
+        var state = base.getSharedPreferences(CnNotificationReceipt.STATE, 0);
+        var legacy = new org.json.JSONObject();
+        for (int i = 0; i < 4096; i++) legacy.put("legacy-" + i, new org.json.JSONObject()
+                .put("app", OTHER).put("mini", "").put("mode", "system_delegate")
+                .put("owner", OTHER).put("tag", "legacy-" + i).put("id", i));
+        assertTrue(state.edit().putString(NotificationLedger.KEY, legacy.toString()).commit());
+        assertTrue(receive(1, "1", notification(APP, "", "above-soft-limit", 42, false, false)).posted);
+        assertEquals(1, state.getInt("cursor", -1));
+        var recorded = new org.json.JSONObject(state.getString(NotificationLedger.KEY, "{}"));
+        assertEquals(4097, recorded.length());
+        assertTrue(recorded.has("legacy-0"));
+        assertTrue(recorded.has("legacy-4095"));
+        assertNotNull(NotificationLedger.slot(base, APP, "", notifications()[0].getTag(), 42));
+    }
+
+    @Test public void confirmedDismissalRemovesOnlyMatchingPublicationAndKeepsCursorAndStatistics() throws Exception {
+        receive(1, "1", notification(APP, "", "first", 42, false, false));
+        var old = notifications()[0];
+        assertNotNull(old.getNotification().deleteIntent);
+        var oldDelete = Shadows.shadowOf(old.getNotification().deleteIntent).getSavedIntent();
+        receive(2, "1", notification(APP, "", "replacement", 42, false, false));
+        var current = notifications()[0];
+        assertNotNull(current.getNotification().deleteIntent);
+        var currentDelete = Shadows.shadowOf(current.getNotification().deleteIntent).getSavedIntent();
+        assertEquals(oldDelete.getStringExtra("slot"), currentDelete.getStringExtra("slot"));
+        assertNotEquals(oldDelete.getStringExtra("token"), currentDelete.getStringExtra("token"));
+        assertNotEquals(old.getNotification().deleteIntent, current.getNotification().deleteIntent);
+        assertTrue(oldDelete.getComponent().getClassName().endsWith("NotificationDismissalReceiver"));
+        NotificationLedger.dismiss(base, oldDelete.getStringExtra("slot"), oldDelete.getStringExtra("token"));
+        assertNotNull(NotificationLedger.slot(base, APP, "", current.getTag(), 42));
+        base.getSystemService(android.app.NotificationManager.class).cancel(current.getTag(), 42);
+        NotificationLedger.dismiss(base, currentDelete.getStringExtra("slot"), currentDelete.getStringExtra("token"));
+        assertNull(NotificationLedger.slot(base, APP, "", current.getTag(), 42));
+        var state = base.getSharedPreferences(CnNotificationReceipt.STATE, 0);
+        assertEquals(2, state.getInt("cursor", -1));
+        assertEquals(2, NotificationLedger.recentDeliveryCount(base, System.currentTimeMillis()));
+        assertTrue(NotificationLedger.notifiedScopes(base).contains(APP + "\u0000"));
+    }
+
     @Test public void revokeByNotifyIdCancelsManagedNotificationAndAdvancesCursor() throws Exception {
         receive(1, "1", notification(APP, "", "revoke-by-id", 42, false, false));
         assertEquals(1, notifications().length);

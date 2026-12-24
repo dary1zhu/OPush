@@ -21,6 +21,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -45,6 +46,8 @@ final class ReleaseLogs {
     private boolean merged;
     private boolean pending;
     private List<?> diagnosticValues = List.of();
+    private LinearLayout diagnosticHost;
+    private final Map<String, DiagnosticCard> diagnosticCards = new HashMap<>();
     private String query = "";
     private int filter;
     private boolean diagnostics;
@@ -54,6 +57,11 @@ final class ReleaseLogs {
     private ListView list;
     private Timeline adapter;
     private LinearLayout host;
+    private RadioGroup sectionSelector;
+    private SectionDeck sections;
+    private boolean timelineDirty;
+    private boolean diagnosticDirty;
+    private boolean resetTimelinePending;
     private LinearLayout filters;
     private TextView empty;
     private View latest;
@@ -146,14 +154,17 @@ final class ReleaseLogs {
             public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
             public void onTextChanged(CharSequence text, int start, int before, int count) { }
             public void afterTextChanged(Editable text) {
-                query = text.toString().trim();
-                if (list != null) applyFilters(true);
+                String next = text.toString().trim();
+                if (next.equals(query)) return;
+                query = next;
+                if (sections != null && sections.transitioning) resetTimelinePending = true;
+                else if (list != null) applyFilters(true);
             }
         });
         find.setOnClickListener(view -> {
             if (cancelSearch != null) return;
-            if (diagnostics) {
-                ((ViewGroup) host.getChildAt(0)).getChildAt(0).performClick();
+            if (diagnostics && sectionSelector != null) {
+                sectionSelector.getChildAt(0).performClick();
             }
             cancelSearch = () -> {
                 search.setText("");
@@ -179,19 +190,36 @@ final class ReleaseLogs {
         return true;
     }
 
-    void detach() {
-        if (list != null) {
+    private void rememberTimelinePosition() {
+        if (!query.isEmpty() || resetTimelinePending) {
+            position = offset = 0;
+        } else if (list != null && list.getChildCount() > 0) {
             position = list.getFirstVisiblePosition();
-            offset = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop();
+            offset = list.getChildAt(0).getTop();
         }
-        closeSearch();
-        host = null;
+    }
+
+    private void releaseSections() {
+        if (sectionSelector != null) ui.finishSegmentSelection(sectionSelector);
+        if (sections != null) sections.frame(diagnostics ? 1f : 0f, true);
+        sectionSelector = null;
+        sections = null;
+        diagnosticHost = null;
+        diagnosticCards.clear();
+        resetTimelinePending = false;
         list = null;
-        raw = null;
         adapter = null;
         filters = null;
         latest = null;
         empty = null;
+    }
+
+    void detach() {
+        rememberTimelinePosition();
+        closeSearch();
+        releaseSections();
+        host = null;
+        raw = null;
     }
 
     private void menu() {
@@ -280,16 +308,17 @@ final class ReleaseLogs {
             ServiceEventLog.clear(activity);
             surface.dialog.dismiss();
             opened = null;
-            if (list != null) {
-                updateEvents();
-                applyFilters(true);
-            } else refresh(state);
+            position = offset = 0;
+            if (sections != null) resetTimelinePending = true;
+            refresh(state);
         });
         surface.card.addView(ReleaseDialog.actions(activity, ui, cancel, clear));
         surface.present();
     }
 
     void render(LinearLayout content, ReleaseDashboardState dashboard) {
+        rememberTimelinePosition();
+        releaseSections();
         host = content;
         state = dashboard;
         content.removeAllViews();
@@ -311,25 +340,133 @@ final class ReleaseLogs {
             content.addView(card, ui.matchWrap());
             return;
         }
-        content.addView(ui.segmentSelector(new String[]{"运行日志", "诊断信息"}, diagnostics ? 1 : 0,
+        var deck = new SectionDeck();
+        sections = deck;
+        sectionSelector = ui.segmentSelector(new String[]{"运行日志", "诊断信息"}, diagnostics ? 1 : 0,
                 index -> {
-                    if (diagnostics == (index == 1)) return;
+                    if (sections != deck || diagnostics == (index == 1)) return;
+                    boolean reversing = deck.transitioning;
+                    deck.begin();
                     closeSearch();
                     diagnostics = index == 1;
-                    content.removeViews(1, content.getChildCount() - 1);
-                    showSection(content);
-                    for (int child = 1; child < content.getChildCount(); child++)
-                        enter(content.getChildAt(child), diagnostics ? 1 : -1);
-                }), ui.matchWrap());
-        showSection(content);
+                    ensureSection(deck);
+                    // Populate a stable destination before motion. On reversal both
+                    // panes must keep their current content until the final endpoint.
+                    if (!reversing) {
+                        if (diagnostics) showDiagnostics(deck.diagnosticBody);
+                        else refreshTimeline();
+                    }
+                }, (progress, settled) -> {
+                    if (sections != deck) return;
+                    deck.frame(progress, settled);
+                    if (settled) refreshHome();
+                });
+        content.addView(sectionSelector, ui.matchWrap());
+        content.addView(deck, new LinearLayout.LayoutParams(-1, 0, 1));
+        ensureSection(deck);
+        deck.frame(diagnostics ? 1f : 0f, true);
     }
 
-    private void showSection(LinearLayout content) {
-        list = null;
+    private void ensureSection(SectionDeck deck) {
         if (diagnostics) {
-            showDiagnostics(content);
-            return;
+            if (deck.diagnosticBody.getChildCount() == 0) showDiagnostics(deck.diagnosticBody);
+        } else if (list == null) {
+            showTimeline(deck.timeline);
         }
+    }
+
+    /** A single viewport for the two live panes. Only the selector drives its motion. */
+    private final class SectionDeck extends FrameLayout {
+        final LinearLayout timeline = ui.vertical();
+        final LinearLayout diagnosticBody = ui.vertical();
+        final ScrollView diagnosticScroll = new ScrollView(activity);
+        boolean transitioning;
+        final int normalFocusability;
+
+        SectionDeck() {
+            super(activity);
+            // The enclosing fillViewport ScrollView must measure a finite section before
+            // redistributing its remaining height to the weighted deck.
+            setMinimumHeight(dp(136));
+            normalFocusability = getDescendantFocusability();
+            diagnosticScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            diagnosticScroll.addView(diagnosticBody, new ScrollView.LayoutParams(-1, -2));
+            addView(timeline, new FrameLayout.LayoutParams(-1, -1));
+            addView(diagnosticScroll, new FrameLayout.LayoutParams(-1, -1));
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            if (View.MeasureSpec.getMode(heightSpec) == View.MeasureSpec.UNSPECIFIED)
+                heightSpec = View.MeasureSpec.makeMeasureSpec(getSuggestedMinimumHeight(),
+                        View.MeasureSpec.EXACTLY);
+            super.onMeasure(widthSpec, heightSpec);
+        }
+
+        @Override protected void dispatchDraw(Canvas canvas) {
+            int saved = canvas.save();
+            canvas.clipRect(0, 0, getWidth(), getHeight());
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(saved);
+        }
+
+        void begin() {
+            transitioning = true;
+            setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+            var focused = findFocus();
+            if (focused != null && focused != this) focused.clearFocus();
+            cancelPendingInputEvents();
+            requestDisallowInterceptTouchEvent(false);
+            // Finish a previous filter-only enter effect; the deck now owns section motion.
+            for (View view : new View[]{list, empty}) if (view != null) {
+                view.animate().cancel();
+                view.setTranslationX(0f);
+                view.setAlpha(1f);
+            }
+            timeline.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            diagnosticScroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            timeline.setVisibility(View.VISIBLE);
+            diagnosticScroll.setVisibility(View.VISIBLE);
+        }
+
+        void frame(float progress, boolean settled) {
+            float p = Math.max(0f, Math.min(1f, progress));
+            float distance = dp(28) * (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -1f : 1f);
+            timeline.setTranslationX(-distance * p);
+            timeline.setAlpha(1f - p);
+            diagnosticScroll.setTranslationX(distance * (1f - p));
+            diagnosticScroll.setAlpha(p);
+            if (!settled) return;
+            transitioning = false;
+            boolean showDiagnostics = p >= .5f;
+            timeline.setVisibility(showDiagnostics ? View.INVISIBLE : View.VISIBLE);
+            diagnosticScroll.setVisibility(showDiagnostics ? View.VISIBLE : View.INVISIBLE);
+            timeline.setImportantForAccessibility(showDiagnostics
+                    ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            diagnosticScroll.setImportantForAccessibility(showDiagnostics
+                    ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            setDescendantFocusability(normalFocusability);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (sections == this && sectionSelector != null) {
+                ui.finishSegmentSelection(sectionSelector);
+                frame(diagnostics ? 1f : 0f, true);
+            }
+            super.onDetachedFromWindow();
+        }
+
+        @Override public boolean onInterceptTouchEvent(android.view.MotionEvent event) {
+            return transitioning || super.onInterceptTouchEvent(event);
+        }
+
+        @Override public boolean onTouchEvent(android.view.MotionEvent event) {
+            return transitioning || super.onTouchEvent(event);
+        }
+    }
+
+    private void showTimeline(LinearLayout content) {
         filters = ui.horizontal();
         for (int index = 0; index < FILTERS.length; index++) {
             int choice = index;
@@ -387,9 +524,10 @@ final class ReleaseLogs {
         surface.addView(frame, new LinearLayout.LayoutParams(-1, -1));
         content.addView(surface, new LinearLayout.LayoutParams(-1, 0, 1));
         updateEvents();
-        applyFilters(false);
-        if (position > 0) list.setSelectionFromTop(position, offset);
-        position = 0;
+        boolean reset = resetTimelinePending;
+        applyFilters(reset);
+        if (!reset && (position > 0 || offset != 0)) list.setSelectionFromTop(position, offset);
+        position = offset = 0;
     }
 
     private String label(String name) {
@@ -411,6 +549,8 @@ final class ReleaseLogs {
         source = lines;
         merged = merge;
         events = ReleaseLogEvent.parse(ServiceEventLog.read(activity), merge);
+        timelineDirty = true;
+        diagnosticDirty = true;
         if (list == null || list.getChildCount() == 0) opened = null;
         return true;
     }
@@ -423,9 +563,24 @@ final class ReleaseLogs {
             String text = ServiceEventLog.read(activity);
             if (!text.contentEquals(raw.getText())) raw.setText(text);
         }
-        if (page == Page.HOME && diagnostics) {
-            showDiagnostics(host);
-        } else if (list != null && updateEvents()) {
+        if (page == Page.HOME && sections != null && !sections.transitioning) refreshHome();
+    }
+
+    private void refreshHome() {
+        if (sections == null || sections.transitioning || state == null) return;
+        // Refresh ticks during motion only update state. Commit the newest state once
+        // the shared pill/content animation settles.
+        if (resetTimelinePending && list != null) {
+            updateEvents();
+            applyFilters(true);
+        }
+        if (diagnostics) {
+            showDiagnostics(sections.diagnosticBody);
+        } else refreshTimeline();
+    }
+
+    private void refreshTimeline() {
+        if (list != null && (updateEvents() || timelineDirty)) {
             if (list.canScrollVertically(-1) || opened != null) {
                 pending = true;
                 latest.setVisibility(View.VISIBLE);
@@ -435,6 +590,8 @@ final class ReleaseLogs {
 
     private void applyFilters(boolean reset) {
         if (reset) opened = null;
+        timelineDirty = false;
+        resetTimelinePending = false;
         pending = false;
         for (int index = 0; index < filters.getChildCount(); index++) {
             var chip = (TextView) filters.getChildAt(index);
@@ -639,9 +796,16 @@ final class ReleaseLogs {
         var values = List.of(state.connectionHeadline(), state.connectionDuration(), state.region.code,
                 state.recentNotifications, state.diagnostic, state.delegationSummary, state.delegationDiagnostics,
                 state.delegationEnabled, state.delegationStatus, image, small, mode, color);
-        if (!updateEvents() && values.equals(diagnosticValues) && content.getChildCount() > 1) return;
+        updateEvents();
+        if (!diagnosticDirty && values.equals(diagnosticValues) && diagnosticHost == content
+                && content.getChildCount() > 0) return;
+        diagnosticDirty = false;
         diagnosticValues = values;
-        content.removeViews(1, content.getChildCount() - 1);
+        if (diagnosticHost != content || content.getChildCount() == 0) {
+            diagnosticHost = content;
+            diagnosticCards.clear();
+            content.removeAllViews();
+        }
         String heartbeat = "—";
         String disconnect = "—";
         String received = "—";
@@ -655,66 +819,227 @@ final class ReleaseLogs {
             if (disconnect.equals("—") && event.code().startsWith("SESSION_") && event.failed())
                 disconnect = event.title();
         }
-        block(content, "长连接", state.connectionHeadline(), false,
-                "连接区域", state.region.code, "长连接时长", state.connectionDuration(),
-                "上次心跳", heartbeat, "最近异常", disconnect);
-        block(content, "推送接收", received, false, "接收时间", receivedAt,
-                "近 24 小时通知", Integer.toString(state.recentNotifications));
+
+        int connectionColor = !state.serviceEnabled ? ui.MUTED : state.messageBlocked ? ui.NEGATIVE
+                : state.sessionOnline ? ui.POSITIVE
+                : state.sessionWanted || "BACKOFF".equals(state.sessionPhase)
+                || "WAITING_NETWORK".equals(state.sessionPhase) ? ui.WARNING : ui.MUTED;
+        diagnosticCard(content, "长连接", state.connectionHeadline(), connectionColor, true, false,
+                List.of(field("连接区域", state.region.code), field("长连接时长", state.connectionDuration()),
+                        field("上次心跳", heartbeat), field("最近异常", disconnect)));
+        diagnosticCard(content, "推送接收", "最近接收：" + received + " · 近 24 小时 " + state.recentNotifications + " 条",
+                ui.MUTED, false, false, List.of(field("接收时间", receivedAt),
+                        field("近 24 小时通知", Integer.toString(state.recentNotifications))));
         var publish = state.diagnostic;
-        block(content, "通知发布", publish.result().equals("none") ? "—" : publish.result(),
-                !publish.exceptionClass().equals("none"),
-                "阶段", publish.stage(), "委托查询", publish.delegateQuery() ? "是" : "否",
-                "目标频道", publish.targetChannelExists() ? "存在" : "不存在",
-                "更新时间", ReleaseUi.date(publish.updatedAt()), "异常类", publish.exceptionClass());
-        var clients = new ArrayList<String>();
+        boolean publishProblem = !publish.exceptionClass().equals("none");
+        var publication = new ArrayList<>(List.of(field("阶段", publish.stage()),
+                field("委托查询", publish.delegateQuery() ? "是" : "否"),
+                field("目标频道", publish.targetChannelExists() ? "存在" : "不存在"),
+                field("更新时间", ReleaseUi.date(publish.updatedAt()))));
+        if (publishProblem) publication.add(field("异常类", publish.exceptionClass(), true));
+        diagnosticCard(content, "通知发布", publish.result().equals("none") ? "—" : publish.result(),
+                publishProblem ? ui.NEGATIVE : ui.MUTED, false, publishProblem, publication);
+
+        var clients = new ArrayList<DiagnosticLine>();
         for (var item : state.delegationDiagnostics) {
-            clients.add(item.target());
-            clients.add(item.description());
+            clients.add(new DiagnosticLine(item.target(), "", true, true));
+            clients.add(field("范围", item.scope()));
+            clients.add(field("状态", NotificationDelegationResult.label(item.status())));
+            clients.add(field("阶段", item.stage()));
+            clients.add(field("错误", item.errorType()));
+            if (item.exitCode() != null) clients.add(field("退出码", item.exitCode().toString()));
+            if (item.nextRetryAt() > 0) clients.add(field("计划重试", ReleaseUi.date(item.nextRetryAt())));
         }
-        if (clients.isEmpty()) {
-            clients.add("通知委托");
-            clients.add(state.delegationEnabled ? "已开启" : "已关闭");
-        }
-        block(content, "通知委托", state.delegationSummary, state.delegationStatus.contains("FAIL"),
-                clients.toArray(new String[0]));
-        block(content, "通知图片", image, false, "大图状态", image, "小图状态", small,
-                "图标模式", mode, "强调色", color ? "开启" : "关闭");
+        if (clients.isEmpty()) clients.add(field("通知委托", state.delegationEnabled ? "已开启" : "已关闭"));
+        boolean delegationProblem = state.delegationStatus.contains("FAIL");
+        diagnosticCard(content, "通知委托", state.delegationSummary,
+                delegationProblem ? ui.NEGATIVE : ui.MUTED, false, delegationProblem, clients);
+        diagnosticCard(content, "通知图片", image, ui.MUTED, false, false, List.of(
+                field("大图状态", image), field("小图状态", small),
+                field("图标模式", mode), field("强调色", color ? "开启" : "关闭")));
+    }
+
+    private record DiagnosticLine(String label, String value, boolean group, boolean stack) {}
+
+    private DiagnosticLine field(String label, String value) {
+        return field(label, value, false);
+    }
+
+    private DiagnosticLine field(String label, String value, boolean stack) {
+        return new DiagnosticLine(label, value, false, stack);
     }
 
     private final Set<String> seen = new LinkedHashSet<>();
 
-    private void block(LinearLayout content, String title, String summary, boolean problem, String... pairs) {
+    private void diagnosticCard(LinearLayout content, String title, String summary, int tone,
+            boolean primary, boolean problem, List<DiagnosticLine> lines) {
         if (seen.add(title) && problem) expanded.add(title);
-        var card = ui.card();
-        card.setPadding(dp(16), dp(4), dp(16), dp(4));
-        var heading = ui.horizontal();
-        heading.setBaselineAligned(false);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setMinimumHeight(dp(52));
-        heading.addView(ui.text(title, 16, ui.INK, ui.bold));
-        var value = ui.text(summary, 13, problem ? ui.NEGATIVE : ui.MUTED, ui.regular);
-        value.setGravity(Gravity.END);
-        value.setMaxLines(2);
-        value.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        value.setPadding(dp(8), 0, 0, 0);
-        heading.addView(value, ui.weight(1));
-        var arrow = chevron();
-        heading.addView(arrow);
-        card.addView(heading);
-        var details = new Disclosure(arrow);
-        for (int index = 0; index < pairs.length; index += 2) {
-            if (pairs[index].equals("异常类") && pairs[index + 1].equals("none")) continue;
-            details.addView(ui.keyValue(pairs[index], pairs[index + 1]));
-            details.addView(ui.gap(14));
+        DiagnosticCard card = diagnosticCards.get(title);
+        if (card == null) {
+            card = new DiagnosticCard(title, primary);
+            diagnosticCards.put(title, card);
+            content.addView(ui.gap(12));
+            content.addView(card.card, ui.matchWrap());
         }
-        card.addView(details);
-        details.expand(expanded.contains(title), false);
-        heading.setOnClickListener(view -> {
-            boolean open = expanded.add(title);
-            if (!open) expanded.remove(title);
-            details.expand(open, true);
-        });
-        content.addView(ui.gap(14));
-        content.addView(card, ui.matchWrap());
+        card.bind(summary, tone, lines);
+    }
+
+    /** A stable live card: only changed values are rebound during diagnosis refresh. */
+    private final class DiagnosticCard {
+        final String title;
+        final LinearLayout card = ui.card();
+        final LinearLayout heading = ui.horizontal();
+        final TextView summary;
+        final LinearLayout details;
+        final LinearLayout rows = ui.vertical();
+        final Disclosure disclosure;
+        final List<DiagnosticFieldView> fields = new ArrayList<>();
+        List<DiagnosticLine> previous = List.of();
+
+        DiagnosticCard(String title, boolean primary) {
+            this.title = title;
+            card.setPadding(dp(16), dp(primary ? 14 : 8), dp(16), dp(primary ? 12 : 8));
+            heading.setBaselineAligned(false);
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            heading.setMinimumHeight(dp(primary ? 0 : 54));
+            var copy = ui.vertical();
+            var label = ui.text(title, primary ? 13 : 16, primary ? ui.MUTED : ui.INK,
+                    primary ? ui.medium : ui.bold);
+            label.setAccessibilityHeading(true);
+            copy.addView(label, ui.matchWrap());
+            copy.addView(ui.gap(primary ? 5 : 4));
+            summary = ui.text("", primary ? 21 : 13, ui.MUTED,
+                    primary ? ui.bold : ui.regular);
+            summary.setSingleLine(false);
+            summary.setHorizontallyScrolling(false);
+            copy.addView(summary, ui.matchWrap());
+            heading.addView(copy, ui.weight(1));
+
+            if (primary) {
+                disclosure = null;
+                details = ui.vertical();
+            } else {
+                var arrow = chevron();
+                arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                heading.addView(arrow);
+                disclosure = new Disclosure(arrow);
+                details = disclosure;
+                heading.setFocusable(true);
+                heading.setOnClickListener(view -> {
+                    boolean open = expanded.add(title);
+                    if (!open) expanded.remove(title);
+                    heading.setStateDescription(open ? "已展开" : "已折叠");
+                    disclosure.expand(open, true);
+                });
+                boolean open = expanded.contains(title);
+                heading.setStateDescription(open ? "已展开" : "已折叠");
+                disclosure.expand(open, false);
+            }
+            card.addView(heading, ui.matchWrap());
+            details.addView(ui.gap(8));
+            details.addView(ui.divider());
+            details.addView(ui.gap(3));
+            details.addView(rows, ui.matchWrap());
+            card.addView(details, ui.matchWrap());
+        }
+
+        void bind(String value, int tone, List<DiagnosticLine> lines) {
+            if (!value.contentEquals(summary.getText())) {
+                summary.setText(value);
+                if (disclosure != null) heading.setContentDescription(title + "，" + value);
+            }
+            if (summary.getCurrentTextColor() != tone) summary.setTextColor(tone);
+            boolean sameShape = lines.size() == previous.size();
+            if (sameShape) for (int i = 0; i < lines.size(); i++) {
+                var before = previous.get(i);
+                var after = lines.get(i);
+                if (!before.label().equals(after.label()) || before.group() != after.group()
+                        || before.stack() != after.stack()) {
+                    sameShape = false;
+                    break;
+                }
+            }
+            if (!sameShape) {
+                rows.removeAllViews();
+                fields.clear();
+                boolean first = true;
+                for (var line : lines) {
+                    if (line.group()) {
+                        if (!first) {
+                            rows.addView(ui.gap(8));
+                            rows.addView(ui.divider());
+                            rows.addView(ui.gap(10));
+                        }
+                        var name = ui.text(line.label(), 13, ui.INK, ui.medium);
+                        name.setSingleLine(false);
+                        name.setHorizontallyScrolling(false);
+                        name.setAccessibilityHeading(true);
+                        name.setPadding(0, dp(5), 0, dp(4));
+                        rows.addView(name, ui.matchWrap());
+                        fields.add(null);
+                    } else {
+                        var field = new DiagnosticFieldView(line);
+                        rows.addView(field, ui.matchWrap());
+                        fields.add(field);
+                    }
+                    first = false;
+                }
+            } else for (int i = 0; i < lines.size(); i++) {
+                DiagnosticFieldView field = fields.get(i);
+                if (field != null) field.bind(lines.get(i).value());
+            }
+            previous = List.copyOf(lines);
+        }
+    }
+
+    /** Short values align in two columns; long/error text takes the full width
+     * instead of being squeezed into an ellipsized narrow column. */
+    private final class DiagnosticFieldView extends LinearLayout {
+        final TextView key;
+        final TextView value;
+        final boolean forceStack;
+        private Boolean stacked;
+
+        DiagnosticFieldView(DiagnosticLine line) {
+            super(activity);
+            forceStack = line.stack();
+            setBaselineAligned(false);
+            setPadding(0, dp(7), 0, dp(7));
+            key = ui.text(line.label(), 12, ui.MUTED, ui.medium);
+            value = ui.text(line.value(), 13, ui.INK, ui.regular);
+            key.setSingleLine(false);
+            value.setSingleLine(false);
+            value.setHorizontallyScrolling(false);
+            value.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+            value.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+            addView(key);
+            addView(value);
+        }
+
+        void bind(String text) {
+            if (!text.contentEquals(value.getText())) value.setText(text);
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = View.MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+            float labelWidth = key.getPaint().measureText(key.getText().toString());
+            String content = value.getText().toString();
+            float valueWidth = value.getPaint().measureText(content);
+            boolean column = forceStack || content.contains("\n")
+                    || labelWidth > width * .38f || valueWidth > width * .62f - dp(12);
+            if (stacked == null || stacked != column) {
+                stacked = column;
+                setOrientation(column ? VERTICAL : HORIZONTAL);
+                setGravity(Gravity.TOP);
+                key.setGravity(Gravity.START | Gravity.TOP);
+                value.setGravity((column ? Gravity.START : Gravity.END) | Gravity.TOP);
+                key.setLayoutParams(column ? ui.matchWrap() : ui.weight(1));
+                var params = column ? ui.matchWrap() : ui.weight(1.65f);
+                if (column) params.topMargin = dp(3);
+                else params.setMarginStart(dp(12));
+                value.setLayoutParams(params);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
     }
 }

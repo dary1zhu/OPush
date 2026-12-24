@@ -22,6 +22,8 @@ final class NotificationImage {
                 thread.setDaemon(true); return thread;
             });
     record Result(Bitmap bitmap, String status) {}
+    record Pair(Result large, Result small) {}
+    private record Download(java.util.concurrent.Future<Result> future, Result immediate) {}
     interface ConnectionFactory { HttpURLConnection open(URL url) throws IOException; }
 
     static Result load(String value) { return load(value, NotificationImage::openInternet); }
@@ -37,21 +39,59 @@ final class NotificationImage {
     }
 
     static Result load(String value, ConnectionFactory connections) {
-        if (value == null || value.isEmpty()) return new Result(null, "absent");
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+        Download pending = begin(value, connections);
+        try { return await(pending, deadline); }
+        finally { cancel(pending); }
+    }
+
+    static Pair pair(String logo, String option) {
+        return pair(logo, option, NotificationImage::openInternet);
+    }
+
+    static Pair pair(String logo, String option, ConnectionFactory connections) {
+        // Both optional images share one total deadline. No second blocking budget or duplicate
+        // download for identical URLs, and fast completed results remain usable on timeout.
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+        boolean same = java.util.Objects.equals(logo, option);
+        Download large = begin(logo, connections);
+        Download icon = same ? large : begin(option, connections);
+        try {
+            Result first = await(large, deadline);
+            Result second = same ? first : await(icon, deadline);
+            return new Pair(first, small(second));
+        } finally {
+            cancel(large);
+            if (!same) cancel(icon);
+        }
+    }
+
+    private static Download begin(String value, ConnectionFactory connections) {
+        if (value == null || value.isEmpty()) return new Download(null, new Result(null, "absent"));
         URL url;
         try { url = imageUrl(value); }
-        catch (IOException | RuntimeException invalid) { return new Result(null, "invalid_url"); }
-        java.util.concurrent.Future<Result> pending = null;
+        catch (IOException | RuntimeException invalid) { return new Download(null, new Result(null, "invalid_url")); }
+        try { return new Download(WORKERS.submit(() -> fetch(url, connections)), null); }
+        catch (java.util.concurrent.RejectedExecutionException busy) {
+            return new Download(null, new Result(null, "unavailable"));
+        }
+    }
+
+    private static Result await(Download pending, long deadline) {
+        if (pending.future() == null) return pending.immediate();
         try {
-            pending = WORKERS.submit(() -> fetch(url, connections));
-            return pending.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return pending.future().get(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (java.util.concurrent.TimeoutException timeout) {
             return new Result(null, "timeout");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt(); return new Result(null, "unavailable");
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.RejectedExecutionException failure) {
+        } catch (java.util.concurrent.ExecutionException failure) {
             return new Result(null, "unavailable");
-        } finally { if (pending != null) pending.cancel(true); }
+        }
+    }
+
+    private static void cancel(Download download) {
+        if (download.future() != null) download.future().cancel(true);
     }
 
     static URL imageUrl(String value) throws IOException {

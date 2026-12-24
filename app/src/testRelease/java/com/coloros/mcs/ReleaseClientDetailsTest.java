@@ -180,10 +180,31 @@ public class ReleaseClientDetailsTest {
         var registration = (TextView) text(root, id);
         assertTrue(registration.isTextSelectable());
         assertEquals(View.VISIBLE, registration.getVisibility());
-        text(root, "RegistrationID").performClick();
-        assertEquals(View.GONE, registration.getVisibility());
-        text(root, "RegistrationID").performClick();
+        var heading = (TextView) text(root, "RegistrationID");
+        assertTrue(heading.isAccessibilityHeading());
+        assertFalse(heading.isClickable());
+        assertFalse(heading.isFocusable());
+        assertNull(heading.getStateDescription());
+        for (var drawable : heading.getCompoundDrawablesRelative()) assertNull(drawable);
+        assertFalse(heading.performClick());
         assertEquals(View.VISIBLE, registration.getVisibility());
+        ReleaseSettingsLayoutTest.settleMotion();
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity, "finishPageMotion");
+        String refreshedId = "synthetic-" + "long-value-".repeat(18);
+        ClientRegistrationStore.state(context, app, "").edit().putString("registration_id", refreshedId).commit();
+        assertTrue(ReleaseDashboardState.read(activity).clients.stream()
+                .anyMatch(client -> app.equals(client.app()) && refreshedId.equals(client.registrationId())));
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity, "render");
+        ReleaseSettingsLayoutTest.settleMotion();
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity, "render");
+        var refreshed = (TextView) text(root, refreshedId);
+        assertNotNull(refreshed);
+        assertEquals(View.VISIBLE, refreshed.getVisibility());
+        assertTrue(refreshed.isTextSelectable());
+        assertTrue(refreshed.getMaxLines() > 1);
+        assertNull(refreshed.getEllipsize());
+        assertFalse(org.robolectric.util.ReflectionHelpers.<Boolean>getField(refreshed, "mHorizontallyScrolling"));
+        assertNull(text(root, id));
         assertNotNull(text(root, "暂停推送"));
         assertNotNull(text(root, "以应用身份推送通知"));
         assertNull(text(root, "已检测到推送接收入口；实际可用性以应用注册和投递结果为准。"));
@@ -196,11 +217,82 @@ public class ReleaseClientDetailsTest {
         description(root, "返回").performClick();
         pageTitle = org.robolectric.util.ReflectionHelpers.getField(activity, "pageTitle");
         assertEquals("应用", pageTitle.getText().toString());
-        assertNull(text(root, id));
+        assertNull(text(root, refreshedId));
         assertNull(text(root, "暂停推送"));
         assertNotNull(description(root, "测试应用，查看应用详情"));
         search = org.robolectric.util.ReflectionHelpers.getField(activity, "appSearch");
         assertEquals("测试应用", search.getText().toString());
+    }
+
+    @Test public void zygiskAvailabilityMatchesAdjacentClientSwitchDescription() {
+        var controller = Robolectric.buildActivity(ReleaseActivity.class).create();
+        try {
+            var activity = controller.get();
+            var ui = new ReleaseUi(activity);
+            var card = ui.card();
+            String description = "失败时由推送服务发送";
+            card.addView(ui.clientSwitch(R.drawable.ic_client_send, "以应用身份推送通知", description,
+                    true, true, (button, enabled) -> {}));
+            card.addView(ui.divider());
+            ReleaseZygisk zygisk = org.robolectric.util.ReflectionHelpers.getField(activity, "zygisk");
+            var statuses = org.robolectric.util.ReflectionHelpers
+                    .<java.util.Map<String, ZygiskTargetManager.Status>>getField(zygisk, "statuses");
+            String pkg = "synthetic.description";
+            String explanation = "合成模块不可用，保留完整状态说明。" + "详细说明不应截断。".repeat(10);
+            statuses.put(pkg, new ZygiskTargetManager.Status(false, false, false, explanation,
+                    ZygiskTargetManager.Model.ONEPLUS));
+            zygisk.addSwitch(card, ui, activity, pkg, () -> {});
+            var neighbor = text(card, description);
+            var note = text(card, "伪装为 一加 15\n" + explanation);
+            assertNotNull(note);
+            assertNotNull(neighbor);
+            assertEquals(neighbor.getClass(), note.getClass());
+            int width = ui.dp(320);
+            card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            card.layout(0, 0, width, card.getMeasuredHeight());
+            var previousCopy = (View) neighbor.getParent();
+            var modelCopy = (View) note.getParent();
+            assertEquals(previousCopy.getLeft(), modelCopy.getLeft());
+            assertEquals(neighbor.getLeft(), note.getLeft());
+            assertEquals(neighbor.getTop(), note.getTop());
+            assertEquals(neighbor.getPaddingStart(), note.getPaddingStart());
+            assertTrue(note.getMeasuredHeight() > neighbor.getMeasuredHeight());
+            assertTrue(ReleaseSettingsLayoutTest.displayedText(note).toString().endsWith(explanation));
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    public void registrationIdUsesWrappedSelectableTextAndKeepsEmptyState() {
+        var controller = Robolectric.buildActivity(ReleaseActivity.class).create();
+        try {
+            var activity = controller.get();
+            var ui = new ReleaseUi(activity);
+            var card = ui.card();
+            String id = "synthetic-" + "long-value-".repeat(18);
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity, "addRegistrationId",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.widget.LinearLayout.class, card),
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class, id));
+            var value = (TextView) text(card, id);
+            int width = ui.dp(180);
+            value.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            value.layout(0, 0, width, value.getMeasuredHeight());
+            assertTrue(value.getLineCount() > 1);
+            assertTrue(value.isTextSelectable());
+            assertEquals(View.VISIBLE, value.getVisibility());
+
+            var empty = ui.card();
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity, "addRegistrationId",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.widget.LinearLayout.class, empty),
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class, ""));
+            assertNotNull(text(empty, "未登记"));
+            assertFalse(text(empty, "RegistrationID").isClickable());
+        } finally {
+            controller.destroy();
+        }
     }
 
     @Test public void reregisterButtonDefersUnregisterAndOpensSelectedClientLauncher() throws Exception {
@@ -485,19 +577,23 @@ public class ReleaseClientDetailsTest {
         manager.installPackage(info);
         manager.addResolveInfoForIntent(new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER), match);
-        context.getSharedPreferences("zygisk_targets", 0).edit()
-                .putString("value", app + "\n").commit();
 
         var controller = Robolectric.buildActivity(ReleaseActivity.class);
         var activity = controller.get();
         activity.getPreferences(0).edit().putInt("release_console_tab", 3).commit();
+        var module = new ReleaseSettingsLayoutTest.FakeZygiskModule();
+        module.config += app + "\n";
+        ReleaseSettingsLayoutTest.useFakeZygiskModule(activity, module);
         controller.create();
         try {
             var root = activity.getWindow().getDecorView();
             assertNull(text(root, "仅异常断开时常驻通知"));
             assertNull(text(root, "五秒重复包折叠"));
             assertNull(text(root, "关联拉起切断"));
-            ReleaseSettingsLayoutTest.open(root, "高级设置", "Zygisk 目标应用");
+            ReleaseSettingsLayoutTest.open(root, "高级设置");
+            ReleaseSettingsLayoutTest.settleMotion();
+            ReleaseSettingsLayoutTest.awaitZygisk(activity);
+            ReleaseSettingsLayoutTest.open(root, "Zygisk 目标应用");
             var dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog();
             assertNotNull(dialog);
             assertTrue(dialog.isShowing());
@@ -537,19 +633,26 @@ public class ReleaseClientDetailsTest {
             worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertFalse(dialog.isShowing());
-            assertTrue(ZygiskTargetManager.read(activity).contains(app));
+            assertTrue(module.config.contains(app));
+            assertEquals(1, module.writes.get());
+            assertTrue(activity.getSharedPreferences("zygisk_targets", 0).getString("value", "").contains(app));
         } finally {
             controller.pause().stop().destroy();
         }
     }
 
-    @Test public void zygiskEditorHeaderCloseDismissesDialog() {
+    @Test public void zygiskEditorHeaderCloseDismissesDialog() throws Exception {
         var controller = Robolectric.buildActivity(ReleaseActivity.class);
         var activity = controller.get();
         activity.getPreferences(0).edit().putInt("release_console_tab", 3).commit();
+        ReleaseSettingsLayoutTest.useFakeZygiskModule(activity, new ReleaseSettingsLayoutTest.FakeZygiskModule());
         controller.create();
         try {
-            ReleaseSettingsLayoutTest.open(activity.getWindow().getDecorView(), "高级设置", "Zygisk 目标应用");
+            var root = activity.getWindow().getDecorView();
+            ReleaseSettingsLayoutTest.open(root, "高级设置");
+            ReleaseSettingsLayoutTest.settleMotion();
+            ReleaseSettingsLayoutTest.awaitZygisk(activity);
+            ReleaseSettingsLayoutTest.open(root, "Zygisk 目标应用");
             var dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog();
             assertNotNull(dialog);
             assertTrue(dialog.isShowing());
@@ -558,6 +661,47 @@ public class ReleaseClientDetailsTest {
             assertNotNull(close);
             close.performClick();
             assertFalse(dialog.isShowing());
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    @Test public void zygiskEditorDoesNotSaveLocalDraftWhenModuleDisappears() throws Exception {
+        var controller = Robolectric.buildActivity(ReleaseActivity.class);
+        var activity = controller.get();
+        activity.getPreferences(0).edit().putInt("release_console_tab", 3).commit();
+        var module = new ReleaseSettingsLayoutTest.FakeZygiskModule();
+        String original = module.config + "synthetic.zygisk\n";
+        module.config = original;
+        ReleaseSettingsLayoutTest.useFakeZygiskModule(activity, module);
+        controller.create();
+        try {
+            var root = activity.getWindow().getDecorView();
+            ReleaseSettingsLayoutTest.open(root, "高级设置");
+            ReleaseSettingsLayoutTest.settleMotion();
+            ReleaseSettingsLayoutTest.awaitZygisk(activity);
+            ReleaseSettingsLayoutTest.open(root, "Zygisk 目标应用");
+            var dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            ReleaseSettingsLayoutTest.awaitZygisk(activity);
+            var decor = dialog.getWindow().getDecorView();
+            assertTrue(text(decor, "保存").isEnabled());
+            assertEquals("synthetic.zygisk\n", activity.getSharedPreferences("zygisk_targets", 0).getString("value", ""));
+            var toggle = description(decor, "synthetic.zygisk，Zygisk 伪装，已开启");
+            assertNotNull(toggle);
+            toggle.performClick();
+            module.failure = "MODULE_DISABLED";
+            text(decor, "保存").performClick();
+            ReleaseSettingsLayoutTest.awaitZygisk(activity);
+            assertTrue(dialog.isShowing());
+            assertFalse(text(decor, "保存").isEnabled());
+            assertTrue(text(decor, "取消").isEnabled());
+            assertNotNull(text(decor, "模块不可用，无法确认保存结果"));
+            assertEquals(original, module.config);
+            assertEquals(0, module.writes.get());
+            assertEquals("synthetic.zygisk\n", activity.getSharedPreferences("zygisk_targets", 0).getString("value", ""));
+            assertFalse(ReleaseSettingsLayoutTest.clickableRow(root, "Zygisk 目标应用").isEnabled());
+            assertFalse(ReleaseSettingsLayoutTest.clickableRow(root, "伪装机型").isEnabled());
+            text(decor, "取消").performClick();
         } finally {
             controller.pause().stop().destroy();
         }

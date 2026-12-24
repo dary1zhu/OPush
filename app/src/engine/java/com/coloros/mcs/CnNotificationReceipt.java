@@ -257,6 +257,7 @@ final class CnNotificationReceipt {
                     publication = new NotificationPublisher.Result("none", repeated ? "duplicate" : "suppressed");
                     NotificationImage.Result image = null;
                     NotificationImage.Result smallImage = null;
+                    NotificationLedger.Dismissal dismissal = null;
                     if (!repeated) {
                         if (message.data != null && pending <= cursor) {
                             // Pin the branch before delivery; a retry must not transfer display ownership.
@@ -269,12 +270,13 @@ final class CnNotificationReceipt {
                                 ServiceEventLog.recordNotification(context, app, mini, id,
                                         PushNotificationClassification.requestedChannel(notification),
                                         PushNotificationClassification.from(notification).channelName, "pending");
-                                image = NotificationImage.load(notification.logoUrl);
-                                smallImage = notification.logoUrl.equals(notification.optionIconUrl)
-                                        ? NotificationImage.small(image) : NotificationImage.small(notification.optionIconUrl);
+                                var images = NotificationImage.pair(notification.logoUrl, notification.optionIconUrl);
+                                image = images.large();
+                                smallImage = images.small();
+                                dismissal = NotificationLedger.dismissal(context, app, tag, id);
                                 try {
                                     publication = post(context, notification, tag, id, image, smallImage,
-                                            new NotificationClickContext(push.sequence, push.messageId));
+                                            new NotificationClickContext(push.sequence, push.messageId), false, dismissal);
                                 } catch (ProtocolException failure) {
                                     String reason = failure.getMessage();
                                     if (!(failure instanceof NotificationPublisher.Disabled)
@@ -310,7 +312,7 @@ final class CnNotificationReceipt {
                             .putString("notification_option_fields", notification.optionFields)
                             .putString("notification_option_image_types", notification.optionImageTypes);
                     if (allowed) NotificationLedger.append(context, edit, NotificationLedger.entry(app, mini, push.messageId,
-                            tag, id, publication));
+                            tag, id, publication, dismissal));
                     commit(state, edit);
                     ServiceEventLog.recordNotification(context, app, mini, id,
                             display ? PushNotificationClassification.requestedChannel(notification) : "data",
@@ -522,7 +524,8 @@ final class CnNotificationReceipt {
 
     static NotificationPublisher.Result post(Context context, McsNotificationMessage message, String tag, int id)
             throws ProtocolException {
-        return post(context, message, tag, id, NotificationImage.load(message.logoUrl), NotificationImage.small(message.optionIconUrl));
+        var images = NotificationImage.pair(message.logoUrl, message.optionIconUrl);
+        return post(context, message, tag, id, images.large(), images.small());
     }
 
     static NotificationPublisher.Result post(Context context, McsNotificationMessage message, String tag, int id,
@@ -544,6 +547,12 @@ final class CnNotificationReceipt {
     static NotificationPublisher.Result post(Context context, McsNotificationMessage message, String tag, int id,
             NotificationImage.Result image, NotificationImage.Result smallImage,
             NotificationClickContext click, boolean relay) throws ProtocolException {
+        return post(context, message, tag, id, image, smallImage, click, relay, null);
+    }
+
+    private static NotificationPublisher.Result post(Context context, McsNotificationMessage message, String tag, int id,
+            NotificationImage.Result image, NotificationImage.Result smallImage,
+            NotificationClickContext click, boolean relay, NotificationLedger.Dismissal dismissal) throws ProtocolException {
         String appPackage = message.targetPackage(), title = message.title, content = message.content;
         android.content.pm.ApplicationInfo target;
         try {
@@ -581,6 +590,7 @@ final class CnNotificationReceipt {
                 builder.setSubText(context.getPackageManager().getApplicationLabel(target));
             }
             builder.setSmallIcon(smallIcon);
+            if (dismissal != null) builder.setDeleteIntent(dismissal.intent());
             if (image.bitmap() != null) builder.setLargeIcon(image.bitmap());
             if (glyph.color() != null) builder.setColor(glyph.color());
             return builder.setCategory(NotificationPublisher.PUSH_CATEGORY).setContentTitle(title).setContentText(content)

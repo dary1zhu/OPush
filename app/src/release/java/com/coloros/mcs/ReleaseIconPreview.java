@@ -41,12 +41,8 @@ final class ReleaseIconPreview {
 
     View stage() {
         var backdrop = ui.vertical();
-        var gradient = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff364c73, 0xff9391ad, 0xffebbd9f});
-        gradient.setCornerRadius(ui.dp(23));
-        backdrop.setBackground(gradient);
-        backdrop.setPadding(ui.dp(14), ui.dp(32), ui.dp(14), ui.dp(32));
+        backdrop.setBackground(ui.round(ui.STONE_SUNK, ui.dp(18), Color.TRANSPARENT, 0));
+        backdrop.setPadding(ui.dp(12), ui.dp(20), ui.dp(12), ui.dp(20));
         stage = notification();
         backdrop.addView(stage.root, ui.matchWrap());
         refreshStage();
@@ -90,11 +86,14 @@ final class ReleaseIconPreview {
         listScroll.setFillViewport(false);
         listScroll.setVerticalScrollBarEnabled(true);
         listScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        listScroll.setBackground(ui.round(ui.STONE_SUNK, ui.dp(16), Color.TRANSPARENT, 0));
+        listScroll.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4));
         listScroll.addView(list, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        float fontScale = activity.getResources().getConfiguration().fontScale;
         int availableHeight = activity.getResources().getDisplayMetrics().heightPixels
-                - ui.dp(520);
-        int maxListHeight = Math.max(ui.dp(80), Math.min(ui.dp(160), availableHeight));
+                - ui.dp(500 + 150 * Math.max(0f, fontScale - 1f));
+        int maxListHeight = Math.max(ui.dp(80), Math.min(ui.dp(220), availableHeight));
         listScroll.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(100)));
         list.addView(ui.emptyState("正在读取应用…"));
@@ -105,6 +104,7 @@ final class ReleaseIconPreview {
             state.mode = NotificationIconCatalog.Mode.values()[index];
             update(state, notification);
         });
+        ui.fitSettingsSegments(modeSelector);
         update(state, notification);
 
         var error = ReleaseDialog.error(ui);
@@ -115,6 +115,8 @@ final class ReleaseIconPreview {
         body.addView(ui.gap(6));
         body.addView(notification.status, ui.matchWrap());
         body.addView(ui.gap(12));
+        body.addView(ui.text("选择应用", 13, ui.MUTED, ui.medium), ui.matchWrap());
+        body.addView(ui.gap(8));
         body.addView(search, ui.matchWrap());
         body.addView(ui.gap(8));
         body.addView(listScroll);
@@ -282,13 +284,16 @@ final class ReleaseIconPreview {
         var copy = ui.vertical();
         var meta = ui.horizontal();
         meta.setGravity(Gravity.CENTER_VERTICAL);
+        meta.setPaddingRelative(0, 0, ui.dp(10), 0);
         var appName = ui.text("选择应用", 11, ui.INK, ui.medium);
         appName.setMaxLines(1);
         appName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         meta.addView(appName, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         meta.addView(ui.gap(8));
-        meta.addView(ui.text("刚刚", 10, ui.MUTED, ui.regular));
+        var time = ui.text("刚刚", 10, ui.MUTED, ui.regular);
+        time.setMaxLines(1);
+        meta.addView(time);
         copy.addView(meta, ui.matchWrap());
         copy.addView(ui.gap(7));
         copy.addView(ui.text("推送通知预览", 14, ui.INK, ui.medium));

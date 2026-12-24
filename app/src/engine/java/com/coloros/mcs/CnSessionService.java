@@ -259,6 +259,7 @@ public final class CnSessionService extends Service {
         int attempts = 0, failures = 0, recovered = 0;
         String result = "STOPPED";
         try {
+            SessionReportRetention.prune(this, run);
             while (!stopping) {
                 while (!stopping && (!online() || idlePaused())) {
                     failures = 0;
@@ -304,6 +305,7 @@ public final class CnSessionService extends Service {
                 }
                 connection = null;
                 if (stopping) break;
+                SessionReportRetention.prune(this, run);
                 boolean changed = "NETWORK_CHANGED".equals(outcome.cancelReason())
                         || "DEVICE_IDLE".equals(outcome.cancelReason());
                 if (!changed && outcome.messageFailure() != null) {

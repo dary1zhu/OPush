@@ -382,7 +382,12 @@ class ReleaseUi {
 
     LinearLayout clientSwitch(int icon, String title, String description, boolean checked,
             boolean enabled, CompoundButton.OnCheckedChangeListener listener) {
-        var row = switchSettingRow(title, description, checked, enabled, listener);
+        return clientSwitch(icon, title, description, checked, enabled, 3, listener);
+    }
+
+    LinearLayout clientSwitch(int icon, String title, String description, boolean checked,
+            boolean enabled, int descriptionMaxLines, CompoundButton.OnCheckedChangeListener listener) {
+        var row = switchSettingRow(title, description, checked, enabled, true, descriptionMaxLines, listener);
         var image = new ImageView(context);
         image.setImageResource(icon);
         image.setColorFilter(ACCENT);
@@ -401,8 +406,14 @@ class ReleaseUi {
 
     LinearLayout switchSettingRow(String title, String description, boolean checked,
             boolean enabled, boolean rowClickable, CompoundButton.OnCheckedChangeListener listener) {
+        return switchSettingRow(title, description, checked, enabled, rowClickable, 3, listener);
+    }
+
+    private LinearLayout switchSettingRow(String title, String description, boolean checked,
+            boolean enabled, boolean rowClickable, int descriptionMaxLines,
+            CompoundButton.OnCheckedChangeListener listener) {
         var toggle = settingsToggle(title, checked, enabled, listener);
-        var row = settingRow(title, description, toggle, false);
+        var row = settingRow(title, description, toggle, false, descriptionMaxLines);
         row.setClickable(enabled && rowClickable);
         row.setFocusable(enabled && rowClickable);
         if (enabled && rowClickable) row.setOnClickListener(view -> toggle.performClick());
@@ -467,8 +478,34 @@ class ReleaseUi {
                 index -> listener.accept(modes[index]));
     }
 
+    /** Only the settings controls opt into taller, wrapped labels on narrow or large-text screens. */
+    void fitSettingsSegments(RadioGroup group) {
+        var configuration = context.getResources().getConfiguration();
+        if (configuration.fontScale <= 1.2f && configuration.screenWidthDp >= 340) return;
+        int height = dp(Math.max(52f, 36f * configuration.fontScale + 10f));
+        for (int i = 0; i < group.getChildCount(); i++) {
+            var button = (RadioButton) group.getChildAt(i);
+            button.setSingleLine(false);
+            button.setMaxLines(2);
+            button.setMinHeight(height);
+            var params = button.getLayoutParams();
+            params.height = height;
+            button.setLayoutParams(params);
+        }
+    }
+
     RadioGroup segmentSelector(String[] labels, int selectedIndex,
             java.util.function.IntConsumer listener) {
+        return segmentSelector(labels, selectedIndex, listener, null);
+    }
+
+    /** Optional observer of the actual, eased selection position (0..count-1). */
+    interface SegmentProgress {
+        void frame(float position, boolean settled);
+    }
+
+    RadioGroup segmentSelector(String[] labels, int selectedIndex,
+            java.util.function.IntConsumer listener, SegmentProgress progress) {
         var group = new RadioGroup(context);
         group.setOrientation(RadioGroup.HORIZONTAL);
         group.setPadding(dp(4), dp(4), dp(4), dp(4));
@@ -501,13 +538,15 @@ class ReleaseUi {
             var button = row.findViewById(id);
             if (!(button instanceof RadioButton)) return;
             int index = row.indexOfChild(button);
-            animateSegmentSelection(row, index);
-            listener.accept(index);
+            // Synchronized content must be prepared before the first pill frame.
+            if (progress != null) listener.accept(index);
+            animateSegmentSelection(row, index, progress);
+            if (progress == null) listener.accept(index);
         });
         return group;
     }
 
-    private void animateSegmentSelection(RadioGroup group, int index) {
+    private void animateSegmentSelection(RadioGroup group, int index, SegmentProgress progress) {
         var motion = segmentMotions.get(group);
         if (motion == null || index < 0 || index >= group.getChildCount()) return;
         motion.selectedIndex = index;
@@ -518,8 +557,10 @@ class ReleaseUi {
                 || !motionEnabled(context)) {
             placeSegment(group, motion, index);
             applySegmentInk(group, motion, index);
+            if (progress != null) progress.frame(index, true);
             return;
         }
+        float startPosition = motion.position;
         float startLeft = motion.pill.left();
         float startTop = motion.pill.top();
         float startRight = motion.pill.right();
@@ -531,6 +572,7 @@ class ReleaseUi {
         if (Math.abs(startLeft - endLeft) < .5f && Math.abs(endRight - startRight) < .5f) {
             placeSegment(group, motion, index);
             applySegmentInk(group, motion, index);
+            if (progress != null) progress.frame(index, true);
             return;
         }
 
@@ -538,12 +580,15 @@ class ReleaseUi {
         animator.setDuration(SEGMENT_DURATION_MS);
         animator.setInterpolator(STANDARD_EASING);
         animator.addUpdateListener(animation -> {
+            if (motion.animator != animator) return;
             float fraction = (float) animation.getAnimatedValue();
+            motion.position = lerp(startPosition, index, fraction);
             motion.pill.setPill(lerp(startLeft, endLeft, fraction),
                     lerp(startTop, endTop, fraction),
                     lerp(startRight, endRight, fraction),
                     lerp(startBottom, endBottom, fraction));
             applySegmentInk(group, motion, -1);
+            if (progress != null) progress.frame(motion.position, false);
         });
         animator.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator animation) {
@@ -551,10 +596,20 @@ class ReleaseUi {
                 motion.animator = null;
                 placeSegment(group, motion, index);
                 applySegmentInk(group, motion, index);
+                if (progress != null) progress.frame(index, true);
             }
         });
         motion.animator = animator;
         animator.start();
+    }
+
+    /** Settle a page-local selector before its owner detaches, without dispatching selection. */
+    void finishSegmentSelection(RadioGroup group) {
+        var motion = segmentMotions.get(group);
+        if (motion == null) return;
+        cancelSegmentMotion(motion);
+        placeSegment(group, motion, motion.selectedIndex);
+        applySegmentInk(group, motion, motion.selectedIndex);
     }
 
     private void cancelSegmentMotion(SegmentMotion motion) {
@@ -565,6 +620,7 @@ class ReleaseUi {
 
     private void placeSegment(RadioGroup group, SegmentMotion motion, int index) {
         if (index < 0 || index >= group.getChildCount()) return;
+        motion.position = index;
         var target = group.getChildAt(index);
         if (target.getWidth() <= 0 || target.getHeight() <= 0) return;
         motion.pill.setPill(target.getLeft(), target.getTop(),
@@ -679,6 +735,11 @@ class ReleaseUi {
     }
 
     LinearLayout settingRow(String title, String description, View trailing, boolean pending) {
+        return settingRow(title, description, trailing, pending, 3);
+    }
+
+    private LinearLayout settingRow(String title, String description, View trailing, boolean pending,
+            int descriptionMaxLines) {
         var row = horizontal();
         var copy = vertical();
         var heading = horizontal();
@@ -694,7 +755,7 @@ class ReleaseUi {
         if (description != null && !description.isEmpty()) {
             copy.addView(gap(7));
             var note = body(description, 12, 0);
-            note.setMaxLines(3);
+            note.setMaxLines(descriptionMaxLines);
             copy.addView(note);
         }
         row.addView(copy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -813,12 +874,14 @@ class ReleaseUi {
     private static final class SegmentMotion {
         final SegmentPillDrawable pill;
         int selectedIndex;
+        float position;
         boolean boundsReady;
         android.animation.ValueAnimator animator;
 
         SegmentMotion(SegmentPillDrawable pill, int selectedIndex) {
             this.pill = pill;
             this.selectedIndex = selectedIndex;
+            this.position = selectedIndex;
         }
     }
 

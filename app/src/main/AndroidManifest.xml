@@ -25,6 +25,7 @@
             <intent-filter><action android:name="com.mcs.action.LIQUID_SERVICE" /></intent-filter>
         </service>
         <receiver android:name=".LiquidActionReceiver" android:exported="false" />
+        <receiver android:name=".NotificationDismissalReceiver" android:exported="false" />
         <activity android:name=".LiquidActionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <meta-data android:name="xposedmodule" android:value="true" />

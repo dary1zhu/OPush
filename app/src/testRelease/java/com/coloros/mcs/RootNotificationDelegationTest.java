@@ -287,6 +287,31 @@ public class RootNotificationDelegationTest {
         assertTrue(manager.getNotificationChannels().isEmpty());
     }
 
+    @Test public void channelFastPathRequiresPinnedIdentityAndLiveGrantAndChannel() throws Exception {
+        enable();
+        var kind = PushNotificationClassification.NORMAL;
+        String channel = kind.channelId(TARGET);
+        var manager = context.getSystemService(NotificationManager.class);
+        var targetManager = context.createPackageContext(TARGET, 0).getSystemService(NotificationManager.class);
+        var group = new android.app.NotificationChannelGroup("synthetic-group", "Synthetic");
+        targetManager.createNotificationChannelGroup(group);
+        var targetChannel = new NotificationChannel(channel, kind.channelName, NotificationManager.IMPORTANCE_DEFAULT);
+        targetChannel.setGroup(group.getId());
+        targetManager.createNotificationChannel(targetChannel);
+        String base = ClientRegistrationStore.key(TARGET);
+        context.getSharedPreferences(RootNotificationDelegation.STATE, 0).edit()
+                .putString(base + ".identity", uid + ":" + NotificationDelegateCommand.signer(context, TARGET))
+                .putString(base + ".channel." + kind.name() + ".status", "CONFIGURED").commit();
+        Shadows.shadowOf(manager).setCanNotifyAsPackage(TARGET, true);
+        assertTrue(RootNotificationDelegation.verifiedChannelReady(context, TARGET, channel, kind));
+        assertFalse(RootNotificationDelegation.verifiedChannelReady(context, TARGET, channel + ".missing", kind));
+        Shadows.shadowOf(manager).setCanNotifyAsPackage(TARGET, false);
+        assertFalse(RootNotificationDelegation.verifiedChannelReady(context, TARGET, channel, kind));
+        Shadows.shadowOf(manager).setCanNotifyAsPackage(TARGET, true);
+        install(uid, "changed-signer");
+        assertFalse(RootNotificationDelegation.verifiedChannelReady(context, TARGET, channel, kind));
+    }
+
     @Test public void explicitRetryReconfiguresAnExistingDelegateForChannelGroupMigration() throws Exception {
         enable();
         NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -575,16 +600,58 @@ public class RootNotificationDelegationTest {
     @Test public void reenablingCanConfigureAgainAfterSuccessfulRevocation() throws Exception {
         enable();
         RootNotificationDelegation.configure(context, TARGET, false, this::grant);
-        RootNotificationDelegation.setEnabled(context, false, command -> "REVOKED")
-                .get(5, java.util.concurrent.TimeUnit.SECONDS);
-        Shadows.shadowOf(context.getSystemService(NotificationManager.class)).setCanNotifyAsPackage(TARGET, false);
-        enable();
-        var calls = new AtomicInteger();
-        RootNotificationDelegation.configure(context, TARGET, false, command -> {
-            calls.incrementAndGet(); return grant(command);
-        });
-        assertEquals(1, calls.get());
+        var registration = ClientRegistrationStore.state(context, TARGET).getAll();
+        var client = context.createPackageContext(TARGET, 0);
+        var targetManager = client.getSystemService(NotificationManager.class);
+        targetManager.setNotificationDelegate(context.getPackageName());
+        var providerManager = context.getSystemService(NotificationManager.class);
+        String key = ClientRegistrationStore.key(TARGET);
+        var state = context.getSharedPreferences(RootNotificationDelegation.STATE, 0);
+        state.edit().putString(key + ".channel.IM.status", "CONFIGURED")
+                .putInt(key + ".channel.IM.attempt_count", 3)
+                .putLong(key + ".channel.IM.next_retry_at", Long.MAX_VALUE).commit();
+        var revocations = new AtomicInteger();
+
+        // Exercise the actual disable path with a simulated platform revoke.
+        RootNotificationDelegation.setEnabled(context, false, command -> {
+            assertTrue(command.contains("REVOKE"));
+            revocations.incrementAndGet();
+            var result = NotificationDelegateCommand.revoke(client, TARGET, uid,
+                    context.getApplicationInfo().uid, NotificationDelegateCommand.signer(context, TARGET));
+            Shadows.shadowOf(providerManager).setCanNotifyAsPackage(TARGET, false);
+            return result;
+        }).get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, revocations.get());
+        assertFalse(RootNotificationDelegation.enabled(context));
+        assertNull(targetManager.getNotificationDelegate());
+        assertFalse(providerManager.canNotifyAsPackage(TARGET));
+        assertEquals("DISABLED", state.getString("last_status", ""));
+        assertFalse(state.contains(key + ".channel.IM.status"));
+
+        // Re-enable through the same opt-in/reconcile(true) path used by the switch,
+        // rather than setting preferences manually or invoking configure directly.
+        var grants = new AtomicInteger();
+        RootNotificationDelegation.setEnabled(context, true, command -> {
+            assertTrue(RootNotificationDelegation.enabled(context));
+            assertTrue(command.contains(TARGET));
+            assertFalse(command.contains("REVOKE"));
+            grants.incrementAndGet();
+            var result = NotificationDelegateCommand.configure(client, TARGET, uid,
+                    context.getApplicationInfo().uid, NotificationDelegateCommand.signer(context, TARGET));
+            Shadows.shadowOf(providerManager).setCanNotifyAsPackage(TARGET, true);
+            return result;
+        }).get(5, java.util.concurrent.TimeUnit.SECONDS);
+        java.util.concurrent.ExecutorService worker = ReflectionHelpers.getStaticField(
+                RootNotificationDelegation.class, "WORKER");
+        worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, grants.get());
         assertEquals("CONFIGURED", status());
+        assertTrue(providerManager.canNotifyAsPackage(TARGET));
+        assertEquals(context.getPackageName(), targetManager.getNotificationDelegate());
+        assertFalse(state.getBoolean("revoke_pending", true));
+        assertFalse(state.contains(key + ".channel.IM.attempt_count"));
+        assertFalse(state.contains(key + ".channel.IM.next_retry_at"));
+        assertEquals(registration, ClientRegistrationStore.state(context, TARGET).getAll());
     }
 
     @Test public void disableCleanupRunsAfterAlreadyRunningGrant() throws Exception {

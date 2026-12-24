@@ -81,6 +81,10 @@ public class ReleaseIconPreviewTest {
             assertNotNull(text(dialogRoot, "预览应用"));
             assertNotNull(text(dialogRoot, app));
             assertNotNull(text(dialogRoot, "推送通知预览"));
+            var time = text(dialogRoot, "刚刚");
+            assertNotNull(time);
+            assertEquals(1, time.getMaxLines());
+            assertEquals(new ReleaseUi(activity).dp(10), ((View) time.getParent()).getPaddingEnd());
             assertNotNull(description(dialogRoot, "模拟通知图标，原始图标，等待通知"));
 
             text(dialogRoot, "应用图标").performClick();

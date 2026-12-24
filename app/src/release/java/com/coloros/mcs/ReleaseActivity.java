@@ -53,13 +53,16 @@ public final class ReleaseActivity extends Activity {
     private int selectedTab = TAB_STATUS;
     private int navigationTab = -1;
     private ScrollView outgoingPage;
+    private boolean settingsTouchActive;
+    private boolean refreshDeferredByTouch;
     private LinearLayout header;
     private LinearLayout outgoingHeader;
     private android.view.ViewGroupOverlay outgoingOverlay;
     private ReleaseDashboardState lastDashboard;
     private String selectedClientScope;
-    private boolean registrationExpanded = true;
     private int appListScroll;
+    private boolean returnToStatusRegion;
+    private int statusRegionScroll;
     private ReleaseLogs logs;
     private static final int REQUEST_EXPORT_TEXT = 508;
     private ReleaseDashboardState.ClientFilter selectedFilter = ReleaseDashboardState.ClientFilter.ALL;
@@ -106,7 +109,8 @@ public final class ReleaseActivity extends Activity {
     };
     private final Runnable refreshAfterControlAnimation = this::render;
     private final ExecutorService zygiskWorker = Executors.newSingleThreadExecutor();
-    private final ReleaseZygisk zygisk = new ReleaseZygisk(zygiskWorker);
+    private ZygiskTargetManager.RootRunner moduleRoot = ZygiskTargetManager::runRoot;
+    private final ReleaseZygisk zygisk = new ReleaseZygisk(zygiskWorker, script -> moduleRoot.run(script));
     private final ExecutorService iconPreviewWorker = Executors.newSingleThreadExecutor();
     private ReleaseIconPreview iconPreview;
     private ReleaseWallpaperController wallpaper;
@@ -126,7 +130,8 @@ public final class ReleaseActivity extends Activity {
         super.onCreate(state);
         ui = new ReleaseUi(this);
         iconPreview = new ReleaseIconPreview(this, ui, iconPreviewWorker);
-        settings = new ReleaseSettings(this, ui, new SettingsHost(), iconPreview, zygiskWorker);
+        settings = new ReleaseSettings(this, ui, new SettingsHost(), iconPreview, zygiskWorker,
+                script -> moduleRoot.run(script));
         logs = new ReleaseLogs(this, ui);
         configureBars();
         selectedTab = getPreferences(MODE_PRIVATE).getInt(SELECTED_TAB, TAB_STATUS);
@@ -152,6 +157,9 @@ public final class ReleaseActivity extends Activity {
             if (selectedTab == TAB_SETTINGS) {
                 settings.page = ReleaseSettings.Page.valueOf(
                         state.getString("settings_page", ReleaseSettings.Page.HOME.name()));
+                returnToStatusRegion = settings.page == ReleaseSettings.Page.ADVANCED
+                        && state.getBoolean("return_to_status_region", false);
+                if (returnToStatusRegion) statusRegionScroll = state.getInt("status_region_scroll");
             }
         }
         if (Build.VERSION.SDK_INT >= 33) {
@@ -328,12 +336,46 @@ public final class ReleaseActivity extends Activity {
         windowFrame.requestApplyInsets();
     }
 
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == android.view.MotionEvent.ACTION_DOWN)
+            settingsTouchActive = selectedTab == TAB_SETTINGS || selectedTab == TAB_STATUS;
+        boolean handled = false;
+        try {
+            handled = super.dispatchTouchEvent(event);
+            return handled;
+        } finally {
+            if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL
+                    || action == android.view.MotionEvent.ACTION_DOWN && !handled)
+                finishSettingsTouch();
+        }
+    }
+
+    private void finishSettingsTouch() {
+        settingsTouchActive = false;
+        if (!refreshDeferredByTouch) return;
+        refreshDeferredByTouch = false;
+        // The View posts its click on ACTION_UP. Refresh after that click, never
+        // detach the touched row while it still owns the pointer or its click.
+        handler.removeCallbacks(refreshAfterControlAnimation);
+        handler.post(refreshAfterControlAnimation);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) finishSettingsTouch();
+    }
+
     private void render() {
         render(false);
     }
 
     private void render(boolean navigating) {
         if (ui == null || content == null) return;
+        if (!navigating && settingsTouchActive) {
+            refreshDeferredByTouch = true;
+            return;
+        }
         if (outgoingPage != null) {
             handler.removeCallbacks(refreshAfterControlAnimation);
             handler.postDelayed(refreshAfterControlAnimation, ReleaseUi.MOTION_PAGE_MS);
@@ -363,6 +405,10 @@ public final class ReleaseActivity extends Activity {
             logs.refresh(dashboard);
             return;
         }
+        if (!navigating && selectedTab == TAB_SETTINGS && dashboard != null
+                && (settings.refreshHome(dashboard, content)
+                || settings.refreshRegion(dashboard, content)
+                || settings.refreshIcons(dashboard, content))) return;
         int position = scroll.getScrollY();
         if (!navigating && selectedTab == TAB_APPS && selectedClientScope == null
                 && dashboard != null && appSearch != null && appSearch.getParent() == content.getChildAt(0)) {
@@ -519,6 +565,8 @@ public final class ReleaseActivity extends Activity {
 
     private void switchTab(int tab) {
         if (selectedTab == tab) return;
+        returnToStatusRegion = false;
+        statusRegionScroll = 0;
         if (selectedTab == TAB_LOGS) {
             logs.detach();
             logs.page = ReleaseLogs.Page.HOME;
@@ -535,6 +583,7 @@ public final class ReleaseActivity extends Activity {
         filterChips.clear();
         providerChips.clear();
         selectedClientScope = null;
+        settings.discardRegionPicker();
         settings.page = ReleaseSettings.Page.HOME;
         selectedTab = tab;
         getPreferences(MODE_PRIVATE).edit().putInt(SELECTED_TAB, tab).apply();
@@ -542,23 +591,28 @@ public final class ReleaseActivity extends Activity {
     }
 
     private void finishPageMotion() {
-        if (outgoingPage == null) return;
-        if (outgoingHeader != null) {
-            outgoingHeader.animate().cancel();
-            root.getOverlay().remove(outgoingHeader);
-            outgoingHeader = null;
+        ScrollView previous = outgoingPage;
+        if (previous == null) return;
+        LinearLayout previousHeader = outgoingHeader;
+        android.view.ViewGroupOverlay overlay = outgoingOverlay;
+        // Clear ownership first: cancelling an older animator cannot finish a
+        // later transition or leave its incoming scroll at a translated position.
+        outgoingPage = null;
+        outgoingHeader = null;
+        outgoingOverlay = null;
+        if (previousHeader != null) {
+            previousHeader.animate().cancel();
+            root.getOverlay().remove(previousHeader);
             header.animate().cancel();
             header.setTranslationX(0f);
             header.setAlpha(1f);
         }
-        outgoingPage.animate().cancel();
-        if (outgoingOverlay == null) {
-            body.removeView(outgoingPage);
-        } else {
-            outgoingOverlay.remove(outgoingPage);
-            outgoingOverlay = null;
-        }
-        outgoingPage = null;
+        previous.animate().cancel();
+        if (overlay == null) body.removeView(previous);
+        else overlay.remove(previous);
+        scroll.animate().cancel();
+        scroll.setTranslationX(0f);
+        scroll.setAlpha(1f);
     }
 
     private void setHeaderLine(TextView view, CharSequence value) {
@@ -634,18 +688,22 @@ public final class ReleaseActivity extends Activity {
             outgoingOverlay = slideSettings ? root.getOverlay() : body.getOverlay();
             outgoingOverlay.add(outgoing);
         }
+        ScrollView incoming = scroll;
+        Runnable finish = () -> {
+            if (scroll == incoming && outgoingPage == outgoing) finishPageMotion();
+        };
         if (slideSettings) {
             int distance = direction * root.getWidth();
             outgoing.setAlpha(1f);
             slideSettingsView(outgoingHeader, start, -distance);
             slideSettingsView(outgoing, start, -distance);
             slideSettingsView(header, distance + start, 0);
-            slideSettingsView(scroll, distance + start, 0).withEndAction(this::finishPageMotion);
+            slideSettingsView(scroll, distance + start, 0).withEndAction(finish);
             return;
         }
         int offset = direction * ui.dp(ReleaseUi.MOTION_PAGE_OFFSET_DP);
         if (tabChange) fadePage(outgoingHeader, header, offset);
-        fadePage(outgoing, scroll, offset).withEndAction(this::finishPageMotion);
+        fadePage(outgoing, scroll, offset).withEndAction(finish);
     }
 
     private android.view.ViewPropertyAnimator fadePage(View previous, View next, int offset) {
@@ -745,6 +803,16 @@ public final class ReleaseActivity extends Activity {
 
         var regionRow = ui.horizontal();
         var region = ui.metric("连接区域", state.region.flag + " " + state.region.code, "");
+        region.setFocusable(true);
+        region.setContentDescription("连接区域 " + state.region.code + "，打开高级设置");
+        region.setForeground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ui.RULE), null,
+                ui.round(android.graphics.Color.WHITE, ui.dp(20), 0, 0)));
+        region.setOnClickListener(view -> {
+            if (selectedTab != TAB_STATUS) return;
+            view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+            openStatusRegionSettings();
+        });
         regionRow.addView(region, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         regionRow.addView(ui.gap(7));
@@ -1065,7 +1133,6 @@ public final class ReleaseActivity extends Activity {
                 appsListAnimating = false;
                 appListScroll = scroll.getScrollY();
                 selectedClientScope = client.scopeId();
-                registrationExpanded = true;
                 zygisk.forget(client.app());
                 replacePage(1, 0, false);
             });
@@ -1186,23 +1253,14 @@ public final class ReleaseActivity extends Activity {
 
     private void addRegistrationId(LinearLayout card, String id) {
         var heading = clientAction(card, "RegistrationID", 0);
+        heading.setFocusable(false);
+        heading.setAccessibilityHeading(true);
         var registration = ui.text(id == null || id.isEmpty() ? "未登记" : id, 13, ui.MUTED, ui.mono);
         registration.setTextIsSelectable(true);
+        registration.setSingleLine(false);
+        registration.setHorizontallyScrolling(false);
         registration.setPadding(0, 0, 0, ui.dp(14));
         card.addView(registration, ui.matchWrap());
-        Runnable update = () -> {
-            registration.setVisibility(registrationExpanded ? View.VISIBLE : View.GONE);
-            var arrow = getDrawable(registrationExpanded ? R.drawable.ic_expand_more
-                    : R.drawable.ic_client_next).mutate();
-            arrow.setTint(ui.MUTED);
-            heading.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, arrow, null);
-            heading.setStateDescription(registrationExpanded ? "已展开" : "已收起");
-        };
-        heading.setOnClickListener(view -> {
-            registrationExpanded = !registrationExpanded;
-            update.run();
-        });
-        update.run();
     }
 
     private void renderIfClientDetails() {
@@ -1232,6 +1290,10 @@ public final class ReleaseActivity extends Activity {
         state.putInt("app_list_scroll", appListScroll);
         state.putString("logs_page", logs.page.name());
         state.putString("settings_page", settings.page.name());
+        if (returnToStatusRegion) {
+            state.putBoolean("return_to_status_region", true);
+            state.putInt("status_region_scroll", statusRegionScroll);
+        }
         if (wallpaper.pending() != null) {
             state.putString("wallpaper_preview", wallpaper.pending().toString());
         }
@@ -1388,18 +1450,41 @@ public final class ReleaseActivity extends Activity {
         options.addView(ui.label("已写入的敏感内容可用“清空日志”删除。"));
     }
 
+    private void openStatusRegionSettings() {
+        if (selectedTab != TAB_STATUS) return;
+        statusRegionScroll = scroll.getScrollY();
+        returnToStatusRegion = true;
+        settings.discardRegionPicker();
+        settings.page = ReleaseSettings.Page.ADVANCED;
+        selectedTab = TAB_SETTINGS;
+        getPreferences(MODE_PRIVATE).edit().putInt(SELECTED_TAB, TAB_SETTINGS).apply();
+        replacePage(1, 0, true);
+    }
+
     private void showSettingsPage(ReleaseSettings.Page page) {
         if (page == settings.page) {
             scroll.scrollTo(0, 0);
             return;
         }
         int direction = page.depth() >= settings.page.depth() ? 1 : -1;
+        settings.discardRegionPicker();
         settings.page = page;
         replacePage(direction, 0, false);
     }
 
     private boolean closeSettingsPage() {
         if (selectedTab != TAB_SETTINGS || settings.page == ReleaseSettings.Page.HOME) return false;
+        if (returnToStatusRegion && settings.page == ReleaseSettings.Page.ADVANCED) {
+            int position = statusRegionScroll;
+            returnToStatusRegion = false;
+            statusRegionScroll = 0;
+            settings.discardRegionPicker();
+            settings.page = ReleaseSettings.Page.HOME;
+            selectedTab = TAB_STATUS;
+            getPreferences(MODE_PRIVATE).edit().putInt(SELECTED_TAB, TAB_STATUS).apply();
+            replacePage(-1, position, true);
+            return true;
+        }
         showSettingsPage(switch (settings.page) {
             case LIBRARY -> ReleaseSettings.Page.ICONS;
             case DEVICE -> ReleaseSettings.Page.SERVICE;
@@ -1527,7 +1612,10 @@ public final class ReleaseActivity extends Activity {
     }
 
     private void showZygiskDialog() {
-        zygisk.showEditor(this, ui, this::render);
+        zygisk.showEditor(this, ui, this::render, () -> {
+            settings.markModuleUnavailable();
+            render();
+        });
     }
 
     private void runClientAction(Action action) {
@@ -1606,6 +1694,9 @@ public final class ReleaseActivity extends Activity {
     }
 
     @Override public void onPause() {
+        settingsTouchActive = false;
+        refreshDeferredByTouch = false;
+        settings.finishRegionMotion();
         handler.removeCallbacks(refresh);
         handler.removeCallbacks(refreshAfterControlAnimation);
         if (appearanceRecreatePending)
@@ -1620,6 +1711,9 @@ public final class ReleaseActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        settingsTouchActive = false;
+        refreshDeferredByTouch = false;
+        settings.discardRegionPicker();
         handler.removeCallbacks(refreshAfterControlAnimation);
         handler.removeCallbacks(recreateAfterAppearance);
         finishPageMotion();

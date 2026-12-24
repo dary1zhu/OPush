@@ -36,7 +36,7 @@ public final class RootNotificationDelegation {
         Context app = context.getApplicationContext();
         // Cleanup follows any in-flight grant before a later enable can configure again.
         return CompletableFuture.runAsync(() -> {
-            if (enabled) reconcile(app, true);
+            if (enabled) reconcile(app, true, runner);
             else revokeAll(app, runner);
         }, WORKER);
     }
@@ -53,6 +53,7 @@ public final class RootNotificationDelegation {
     static void onChannelNeeded(Context context, String target, String channel, PushNotificationClassification kind) {
         if (channel == null || !channel.startsWith(NotificationPublisher.PUSH_CHANNEL_PREFIX)
                 || !channel.matches("[A-Za-z0-9_.:-]{1,160}")) return;
+        if (!enabled(context) || verifiedChannelReady(context, target, channel, kind)) return;
         // Receipt handling runs off the UI thread. Finish this opt-in setup before choosing the publisher.
         try { queue(context.getApplicationContext(), target, false, kind, channel).get(35, TimeUnit.SECONDS); }
         catch (InterruptedException interrupted) {
@@ -67,7 +68,42 @@ public final class RootNotificationDelegation {
         }
     }
 
+    private static String channelKey(String base, String target, String channel, PushNotificationClassification kind)
+            throws Exception {
+        return base + ".channel." + (kind.channelId(target).equals(channel)
+                ? kind.name() : SdkRequest.hash(channel));
+    }
+
+    /** Bypass the shared Root queue only when both the pinned identity and actual platform state agree. */
+    static boolean verifiedChannelReady(Context context, String target, String channel,
+            PushNotificationClassification kind) {
+        if (kind == null || !enabled(context)) return false;
+        try {
+            if (!eligible(context, target)) return false;
+            verifiedProviderUid(context);
+            String base = ClientRegistrationStore.key(target);
+            var state = context.getSharedPreferences(STATE, Context.MODE_PRIVATE);
+            if (!"CONFIGURED".equals(state.getString(channelKey(base, target, channel, kind) + ".status", "")))
+                return false;
+            int uid = context.getPackageManager().getApplicationInfo(target, 0).uid;
+            String identity = uid + ":" + NotificationDelegateCommand.signer(context, target);
+            if (!identity.equals(state.getString(base + ".identity", ""))) return false;
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (!manager.canNotifyAsPackage(target)) return false;
+            var targetManager = context.createPackageContext(target, 0).getSystemService(NotificationManager.class);
+            var actual = targetManager.getNotificationChannel(channel);
+            return actual != null && actual.getImportance() != NotificationManager.IMPORTANCE_NONE
+                    && actual.getGroup() != null && kind.channelName.contentEquals(actual.getName());
+        } catch (Exception | LinkageError unavailable) {
+            return false;
+        }
+    }
+
     static void reconcile(Context context, boolean retry) {
+        reconcile(context, retry, RootNotificationDelegation::runRoot);
+    }
+
+    private static void reconcile(Context context, boolean retry, Runner runner) {
         if (!enabled(context)) return;
         for (String target : registeredPackages(context)) {
             if (retry) try {
@@ -86,11 +122,11 @@ public final class RootNotificationDelegation {
                 var state = context.getSharedPreferences(STATE, 0);
                 long due = state.getLong(key + ".next_retry_at", 0);
                 if (due > System.currentTimeMillis()) {
-                    WORKER.schedule(() -> queue(context.getApplicationContext(), target, false),
+                    WORKER.schedule(() -> queue(context.getApplicationContext(), target, false, null, null, runner),
                             due - System.currentTimeMillis(), TimeUnit.MILLISECONDS);
                 }
             } catch (Exception ignored) { }
-            queue(context.getApplicationContext(), target, retry);
+            queue(context.getApplicationContext(), target, retry, null, null, runner);
         }
     }
 
@@ -201,6 +237,11 @@ public final class RootNotificationDelegation {
 
     private static CompletableFuture<Void> queue(Context context, String target, boolean retry,
             PushNotificationClassification kind, String channel) {
+        return queue(context, target, retry, kind, channel, RootNotificationDelegation::runRoot);
+    }
+
+    private static CompletableFuture<Void> queue(Context context, String target, boolean retry,
+            PushNotificationClassification kind, String channel, Runner runner) {
         if (!enabled(context)) return CompletableFuture.completedFuture(null);
         String pending = target + (kind == null ? "" : ":" + channel);
         CompletableFuture<Void> ready;
@@ -211,7 +252,7 @@ public final class RootNotificationDelegation {
             PENDING.put(pending, ready);
         }
         WORKER.execute(() -> {
-            try { configure(context, target, retry, RootNotificationDelegation::runRoot, kind, channel); }
+            try { configure(context, target, retry, runner, kind, channel); }
             finally {
                 ready.complete(null);
                 synchronized (PENDING) { PENDING.remove(pending); }
@@ -264,8 +305,7 @@ public final class RootNotificationDelegation {
                 record(context, base, key, NotificationDelegationResult.of("STATE_WRITE_FAILED", stage), target);
                 return;
             }
-            if (kind != null) key += ".channel." + (kind.channelId(target).equals(channel)
-                    ? kind.name() : SdkRequest.hash(channel));
+            if (kind != null) key = channelKey(key, target, channel, kind);
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             boolean refreshChannel = false;
             stage = "QUERY_DELEGATE";

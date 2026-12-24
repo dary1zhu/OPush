@@ -63,6 +63,35 @@ public class ZygiskTargetManagerRecoveryTest {
         }
     }
 
+    @Test public void installedEditorUsesSameCompatibilityCheckAndDoesNotOverwriteCacheOnFailure() throws Exception {
+        var module = new ReleaseSettingsLayoutTest.FakeZygiskModule();
+        module.config += "com.example.client\n-com.example.denied\ncom.example.client|com.example.client:remote\n";
+        assertEquals(ZygiskTargetManager.Model.ONEPLUS, ZygiskTargetManager.configureModel(null, module));
+        assertEquals("com.example.client\n", ZygiskTargetManager.readInstalledTargets(context, module));
+        ZygiskTargetManager.writeInstalledTargets(context, "com.example.other", module);
+        assertTrue(module.config.contains("com.example.other\n"));
+        assertTrue(module.config.contains("-com.example.denied\n"));
+        assertTrue(module.config.contains("com.example.client|com.example.client:remote\n"));
+        String kept = context.getSharedPreferences("zygisk_targets", 0).getString("value", "");
+        String original = module.config;
+        int writes = module.writes.get();
+        module.failure = "MODULE_MISSING";
+        assertThrows(ZygiskTargetManager.Failure.class,
+                () -> ZygiskTargetManager.writeInstalledTargets(context, "com.example.different", module));
+        assertEquals(kept, context.getSharedPreferences("zygisk_targets", 0).getString("value", ""));
+        assertEquals(original, module.config);
+        assertEquals(writes, module.writes.get());
+        module.failure = null;
+        module.config = "profile=unsupported\n";
+        assertNull(ZygiskTargetManager.configureModel(null, module));
+        assertThrows(ZygiskTargetManager.Failure.class,
+                () -> ZygiskTargetManager.readInstalledTargets(context, module));
+        assertThrows(ZygiskTargetManager.Failure.class,
+                () -> ZygiskTargetManager.writeInstalledTargets(context, "com.example.different", module));
+        assertEquals(writes, module.writes.get());
+        assertEquals(kept, context.getSharedPreferences("zygisk_targets", 0).getString("value", ""));
+    }
+
     private static final class FakeRoot implements ZygiskTargetManager.RootRunner {
         String config;
 

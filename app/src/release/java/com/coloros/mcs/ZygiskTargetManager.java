@@ -134,12 +134,20 @@ final class ZygiskTargetManager {
                 + config.replaceAll("(?m)^\\h*profile=[^\\r\\n]*(?:\\R|$)", "");
     }
 
-    static synchronized Model configureModel(Model requested) throws Failure {
+    static Model configureModel(Model requested) throws Failure {
+        return configureModel(requested, ZygiskTargetManager::runRoot);
+    }
+
+    private static RootRunner compatibleModule(RootRunner root) {
         String module = shellQuote(MODULE);
         String check = "module=" + module + "; [ ! -e \"$module/remove\" ] && "
                 + "grep -qx 'opushProfiles=oplus,find_n6' \"$module/module.prop\" || exit "
                 + EXIT_MODULE_MISSING + "; ";
-        RootRunner runner = script -> runRoot(check + script);
+        return script -> root.run(check + script);
+    }
+
+    static synchronized Model configureModel(Model requested, RootRunner root) throws Failure {
+        RootRunner runner = compatibleModule(root);
         String config = readRootConfig(runner, true);
         if (requested == null) return parseModel(config);
         writeRootConfig(runner, withModel(config, requested));
@@ -282,6 +290,44 @@ final class ZygiskTargetManager {
         return apps;
     }
 
+    /** The advanced editor requires the same installed/compatible module as the model chooser.
+     * Never treat the local cache as an editable substitute for inaccessible module data. */
+    private static String readCompatibleConfig(RootRunner runner, boolean allowMissing) throws Failure {
+        String config = readRootConfig(runner, allowMissing);
+        if (parseModel(config) == null)
+            throw new Failure("PROFILE_UNSUPPORTED", "无法识别 Zygisk 模块的伪装机型");
+        return config;
+    }
+
+    static synchronized String readInstalledTargets(Context context, RootRunner root) throws Failure {
+        try {
+            String value = list(readCompatibleConfig(compatibleModule(root), true));
+            context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("value", value).apply();
+            remember(context, "CONFIG_READ_OK", "Zygisk 模块配置可读");
+            return value;
+        } catch (Failure unavailable) {
+            rememberFailure(context, unavailable);
+            throw unavailable;
+        }
+    }
+
+    static synchronized void writeInstalledTargets(Context context, String raw, RootRunner root) throws Failure {
+        String normalized = String.join("\n", packages(raw));
+        if (!normalized.isEmpty()) normalized += "\n";
+        RootRunner runner = compatibleModule(root);
+        try {
+            String config = readCompatibleConfig(runner, true);
+            writeRootConfig(runner, replaceAllowedList(config, normalized));
+            if (!list(readCompatibleConfig(runner, false)).equals(normalized))
+                throw new Failure("CONFIG_NOT_PERSISTED", "目标列表写入后未生效");
+            context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("value", normalized).apply();
+            remember(context, "TARGETS_SAVED", "目标列表已写入 Zygisk 模块");
+        } catch (Failure unavailable) {
+            rememberFailure(context, unavailable);
+            throw unavailable;
+        }
+    }
+
     /** Returns false when saved only locally because no Root/module access is available. */
     static boolean write(Context context, String raw) {
         return write(context, raw, ZygiskTargetManager::runRoot);
@@ -401,7 +447,7 @@ final class ZygiskTargetManager {
         }
     }
 
-    private static String runRoot(String script) throws Failure {
+    static String runRoot(String script) throws Failure {
         Process process = startRoot(script);
         var output = new ByteArrayOutputStream();
         var errors = new ByteArrayOutputStream();

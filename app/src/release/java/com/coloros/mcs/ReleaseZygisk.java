@@ -20,11 +20,13 @@ import java.util.concurrent.ExecutorService;
 /** Zygisk targeting: the per-client switch, its status cache and the target editor. */
 final class ReleaseZygisk {
     private final ExecutorService worker;
+    private final ZygiskTargetManager.RootRunner moduleRoot;
     private final Map<String, ZygiskTargetManager.Status> statuses = new HashMap<>();
     private final Set<String> busy = new HashSet<>();
 
-    ReleaseZygisk(ExecutorService worker) {
+    ReleaseZygisk(ExecutorService worker, ZygiskTargetManager.RootRunner moduleRoot) {
         this.worker = worker;
+        this.moduleRoot = moduleRoot;
     }
 
     void forget(String pkg) {
@@ -45,15 +47,13 @@ final class ReleaseZygisk {
                 : "按应用开启 OPlus 属性伪装；重启目标应用进程后生效。";
         boolean checked = status != null && status.selected();
         String description = status == null || status.model() == null ? null : "伪装为 " + status.model().label;
-        card.addView(ui.clientSwitch(R.drawable.ic_client_cube, "Zygisk 伪装", description, checked,
-                status != null && status.available() && !pending,
-                (button, enabled) -> update(activity, pkg, enabled, onStatusChanged)));
         if (pending || status == null || !status.available() || !status.masterEnabled()) {
-            var availabilityText = ui.label(availability);
-            availabilityText.setPaddingRelative(ui.dp(33), 0, 0, ui.dp(12));
-            availabilityText.setLineSpacing(0f, .9f);
-            card.addView(availabilityText);
+            if (description == null) description = availability;
+            else description += "\n" + availability;
         }
+        card.addView(ui.clientSwitch(R.drawable.ic_client_cube, "Zygisk 伪装", description, checked,
+                status != null && status.available() && !pending, Integer.MAX_VALUE,
+                (button, enabled) -> update(activity, pkg, enabled, onStatusChanged)));
     }
 
     private void refresh(Activity activity, String pkg, Runnable onStatusChanged) {
@@ -119,24 +119,28 @@ final class ReleaseZygisk {
         });
     }
 
-    void showEditor(Activity activity, ReleaseUi ui, Runnable onSaved) {
+    void showEditor(Activity activity, ReleaseUi ui, Runnable onSaved, Runnable onUnavailable) {
         var search = ReleaseDialog.input(activity, ui, false);
         search.setHint("搜索应用名称或包名");
         search.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
         search.setEnabled(false);
-        var countLabel = ui.muted("正在读取…");
+        var countLabel = ui.text("正在读取…", 13, ui.MUTED, ui.medium);
         var list = ui.vertical();
         var listScroll = new android.widget.ScrollView(activity);
         listScroll.setFillViewport(false);
         listScroll.setVerticalScrollBarEnabled(true);
         listScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        listScroll.setBackground(ui.round(ui.STONE_SUNK, ui.dp(16), android.graphics.Color.TRANSPARENT, 0));
+        listScroll.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4));
+        list.addView(ui.emptyState("加载应用列表…"), ui.matchWrap());
         listScroll.addView(list, new android.widget.ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        float fontScale = activity.getResources().getConfiguration().fontScale;
         int availableHeight = activity.getResources().getDisplayMetrics().heightPixels
-                - ui.dp(400);
+                - ui.dp(400 + 120 * Math.max(0f, fontScale - 1f));
         listScroll.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                Math.max(ui.dp(180), Math.min(ui.dp(420), availableHeight))));
+                Math.max(ui.dp(100), Math.min(ui.dp(420), availableHeight))));
 
         var body = ui.vertical();
         body.addView(search, ui.matchWrap());
@@ -175,17 +179,22 @@ final class ReleaseZygisk {
             String raw;
             var installed = new ArrayList<ZygiskTargetManager.TargetApp>();
             try {
-                raw = ZygiskTargetManager.read(activity.getApplicationContext());
+                raw = ZygiskTargetManager.readInstalledTargets(activity.getApplicationContext(), moduleRoot);
                 installed.addAll(
                         ZygiskTargetManager.installedApps(activity.getApplicationContext()));
-            } catch (RuntimeException failure) {
+            } catch (Exception failure) {
+                var detail = failure instanceof ZygiskTargetManager.Failure unavailable
+                        ? unavailable.userMessage() : "无法读取 Zygisk 模块配置";
                 activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()
-                            || !surface.dialog.isShowing()) return;
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    onUnavailable.run();
+                    if (!surface.dialog.isShowing()) return;
                     ReleaseUi.beginLayoutTransition(body);
-                    error.setText("读取失败：" + failure.getMessage());
+                    error.setText("读取失败：" + detail);
                     error.setVisibility(View.VISIBLE);
-                    countLabel.setText("已选择 " + selected.size() + " 个应用");
+                    countLabel.setText("无法读取应用");
+                    list.removeAllViews();
+                    list.addView(ui.emptyState("无法读取应用列表"), ui.matchWrap());
                 });
                 return;
             }
@@ -214,7 +223,7 @@ final class ReleaseZygisk {
         });
 
         confirm.setOnClickListener(view -> {
-            if (!loaded[0]) return;
+            if (!loaded[0] || !confirm.isEnabled()) return;
             error.setVisibility(View.GONE);
             confirm.setEnabled(false);
             confirm.setText("保存中…");
@@ -223,18 +232,28 @@ final class ReleaseZygisk {
             countLabel.setText("正在写入 Zygisk 配置…");
             String packages = String.join("\n", new TreeSet<>(selected));
             worker.execute(() -> {
-                boolean applied;
                 try {
-                    applied = ZygiskTargetManager.write(activity.getApplicationContext(), packages);
-                } catch (RuntimeException failure) {
+                    ZygiskTargetManager.writeInstalledTargets(activity.getApplicationContext(), packages, moduleRoot);
+                } catch (Exception failure) {
+                    String reason = failure instanceof ZygiskTargetManager.Failure unavailable
+                            ? unavailable.code() : "CONFIG_WRITE_FAILED";
+                    String detail = failure instanceof ZygiskTargetManager.Failure unavailable
+                            ? unavailable.userMessage() : "无法写入 Zygisk 模块配置";
                     activity.runOnUiThread(() -> {
                         if (activity.isFinishing() || activity.isDestroyed()) return;
-                        error.setText("保存失败：" + failure.getMessage());
+                        loaded[0] = false;
+                        onUnavailable.run();
+                        ServiceEventLog.recordDiagnostic(activity, "UI_ZYGISK_TARGETS_FAILED", "",
+                                "WRITE_TARGETS", reason, "IOException");
+                        if (!surface.dialog.isShowing()) return;
                         ReleaseUi.beginLayoutTransition(body);
+                        error.setText("保存失败：" + detail);
                         error.setVisibility(View.VISIBLE);
                         confirm.setText("保存");
-                        confirm.setEnabled(true);
-                        search.setEnabled(true);
+                        confirm.setEnabled(false);
+                        search.setEnabled(false);
+                        list.removeAllViews();
+                        list.addView(ui.emptyState("模块不可用，无法确认保存结果"), ui.matchWrap());
                         cancel.setEnabled(true);
                         countLabel.setText("已选择 " + selected.size() + " 个应用");
                     });
@@ -244,21 +263,9 @@ final class ReleaseZygisk {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     surface.dialog.dismiss();
                     statuses.clear();
-                    if (applied) {
-                        ServiceEventLog.record(activity, "UI_ZYGISK_TARGETS_SAVED");
-                        Toast.makeText(activity, "目标列表已写入 Zygisk；重启目标应用后生效",
-                                Toast.LENGTH_SHORT).show();
-                    } else {
-                        var last = ZygiskTargetManager.lastResult(activity);
-                        String reason = last.code().isEmpty() || "UNKNOWN".equals(last.code())
-                                ? "CONFIG_WRITE_FAILED" : last.code();
-                        String detail = last.detail().isEmpty()
-                                ? "Root 或 Zygisk 模块不可用" : last.detail();
-                        ServiceEventLog.recordDiagnostic(activity, "UI_ZYGISK_TARGETS_PENDING", "",
-                                "WRITE_TARGETS", reason, "IOException");
-                        Toast.makeText(activity, "Zygisk 配置失败：" + detail
-                                + "；目标列表仅保存在本地", Toast.LENGTH_SHORT).show();
-                    }
+                    ServiceEventLog.record(activity, "UI_ZYGISK_TARGETS_SAVED");
+                    Toast.makeText(activity, "目标列表已写入 Zygisk；重启目标应用后生效",
+                            Toast.LENGTH_SHORT).show();
                     onSaved.run();
                 });
             });
@@ -292,6 +299,7 @@ final class ReleaseZygisk {
     private LinearLayout appRow(ReleaseUi ui, ZygiskTargetManager.TargetApp app,
             boolean checked, java.util.function.Consumer<Boolean> listener) {
         var row = ui.horizontal();
+        row.setMinimumHeight(ui.dp(56));
         row.setPadding(ui.dp(4), ui.dp(10), ui.dp(4), ui.dp(10));
         row.addView(ui.applicationIcon(app.packageName(), app.label(), 40));
         var copy = ui.vertical();

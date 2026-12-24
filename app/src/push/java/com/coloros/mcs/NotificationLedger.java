@@ -12,16 +12,94 @@ final class NotificationLedger {
     static final String DELIVERY_TIMES_KEY = "notification_delivery_times";
     static final long DELIVERY_WINDOW_MS = 24L * 60 * 60 * 1000;
     private static final int DELIVERY_HISTORY_LIMIT = 4096;
+    private static final int SLOT_HISTORY_WARNING = 4096;
     static final Object LOCK = new Object();
+    static final String DISMISSED = "com.coloros.mcs.NOTIFICATION_DISMISSED";
+    private static final java.util.concurrent.ThreadPoolExecutor DISMISSALS = new java.util.concurrent.ThreadPoolExecutor(
+            0, 1, 30, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(128),
+            task -> { Thread thread = new Thread(task, "notification-ledger-dismissal"); thread.setDaemon(true); return thread; },
+            new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+
+    record Dismissal(String slot, String token, android.app.PendingIntent intent) {}
     static JSONObject entry(String app, String mini, String messageId, String tag, int id,
             NotificationPublisher.Result publication) throws Exception {
-        return new JSONObject().put("app", app).put("mini", mini).put("message", SdkRequest.hash(messageId))
-                .put("tag", tag).put("id", id).put("owner", publication.ownerPackage()).put("mode", publication.mode());
+        return entry(app, mini, messageId, tag, id, publication, null);
     }
+
+    static JSONObject entry(String app, String mini, String messageId, String tag, int id,
+            NotificationPublisher.Result publication, Dismissal dismissal) throws Exception {
+        JSONObject entry = new JSONObject().put("app", app).put("mini", mini).put("message", SdkRequest.hash(messageId))
+                .put("tag", tag).put("id", id).put("owner", publication.ownerPackage()).put("mode", publication.mode());
+        if (dismissal != null) entry.put("dismissal", dismissal.token());
+        return entry;
+    }
+
+    private static String slotKey(String app, String tag, int id) throws Exception {
+        return SdkRequest.hash(app + "\u0000" + tag + "\u0000" + id);
+    }
+
+    /** Unique one-shot callback for this publication, not just this reusable Android slot. */
+    static Dismissal dismissal(Context context, String app, String tag, int id) {
+        if (tag == null) return null;
+        try {
+            String slot = slotKey(app, tag, id);
+            String token = java.util.UUID.randomUUID().toString();
+            var callback = new android.content.Intent(context, NotificationDismissalReceiver.class)
+                    .setAction(DISMISSED)
+                    .setData(android.net.Uri.parse("opush-notification://dismiss/" + slot + "/" + token))
+                    .putExtra("slot", slot).putExtra("token", token);
+            return new Dismissal(slot, token, android.app.PendingIntent.getBroadcast(context, 0, callback,
+                    android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_ONE_SHOT));
+        } catch (Exception | LinkageError unavailable) {
+            // Optional retention assistance must never prevent notification delivery.
+            return null;
+        }
+    }
+
+    static void enqueueDismissal(Context context, android.content.Intent intent) {
+        if (intent == null || !DISMISSED.equals(intent.getAction())) return;
+        String slot = intent.getStringExtra("slot"), token = intent.getStringExtra("token");
+        if (!validDismissal(slot, token)) return;
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        Context target = app;
+        // Never block the broadcast/main thread on an in-flight receive batch. If this best-effort
+        // job is lost during process death or overload, the old mapping remains available for revoke.
+        DISMISSALS.execute(() -> {
+            try { dismiss(target, slot, token); }
+            catch (Exception ignored) { /* Conservatively retain unconfirmed ownership. */ }
+        });
+    }
+
+    private static boolean validDismissal(String slot, String token) {
+        return slot != null && slot.matches("[0-9a-f]{64}") && token != null
+                && token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    }
+
+    static void dismiss(Context context, String slot, String token) throws Exception {
+        if (!validDismissal(slot, token)) return;
+        synchronized (LOCK) {
+            var state = context.getSharedPreferences(STATE, Context.MODE_PRIVATE);
+            String original = state.getString(KEY, "{}");
+            var entries = new JSONObject(original);
+            JSONObject entry = entries.optJSONObject(slot);
+            // A late user dismissal must not remove a newer notification reusing this tag/id.
+            if (entry == null || !token.equals(entry.optString("dismissal"))) return;
+            entries.remove(slot);
+            // Commit only the index; receipt cursor, deduplication, and delivery history stay intact.
+            if (!state.edit().putString(KEY, entries.toString()).commit())
+                state.edit().putString(KEY, original).commit();
+        }
+    }
+
     static void append(Context c, SharedPreferences.Editor edit, JSONObject entry) throws Exception {
         JSONObject entries = new JSONObject(c.getSharedPreferences(STATE, 0).getString(KEY, "{}"));
-        entries.put(SdkRequest.hash(entry.getString("app") + "\u0000" + entry.getString("tag") + "\u0000" + entry.getInt("id")), entry);
-        if (entries.length() > 4096) throw new IllegalStateException("NOTIFICATION_LEDGER_FULL");
+        int before = entries.length();
+        entries.put(slotKey(entry.getString("app"), entry.getString("tag"), entry.getInt("id")), entry);
+        // A diagnostic capacity threshold must not abort delivery after a notification has been posted.
+        // Without a confirmed removal, keep ownership/revoke mappings (including delegated and LSPosed).
+        if (before <= SLOT_HISTORY_WARNING && entries.length() > SLOT_HISTORY_WARNING)
+            android.util.Log.w("OPushLedger", "Notification slot history exceeded expected size; preserving ownership");
         edit.putString(KEY, entries.toString());
         long now = System.currentTimeMillis();
         JSONArray deliveries = deliveryTimes(c);
@@ -79,7 +157,7 @@ final class NotificationLedger {
     }
     static NotificationPublisher.Result slot(Context c, String app, String mini, String tag, int id) throws Exception {
         JSONObject entries = new JSONObject(c.getSharedPreferences(STATE, 0).getString(KEY, "{}"));
-        JSONObject entry = entries.optJSONObject(SdkRequest.hash(app + "\u0000" + tag + "\u0000" + id));
+        JSONObject entry = entries.optJSONObject(slotKey(app, tag, id));
         if (entry == null) return null;
         String owner = entry.getString("owner"), mode = entry.getString("mode");
         if (!app.equals(entry.getString("app")) || !mini.equals(entry.getString("mini"))

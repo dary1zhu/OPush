@@ -100,6 +100,41 @@ public class NotificationImageTest {
         assertTrue(interrupted.get());
     }
 
+    @Test public void imagePairUsesOneDeadlineAndKeepsFastIconWhenLogoTimesOut() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(2);
+        var interrupted = new AtomicBoolean();
+        long start = System.nanoTime();
+        var pair = NotificationImage.pair("https://images.example/slow", "https://images.example/fast", url -> {
+            entered.countDown();
+            try {
+                if (!entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IOException("not concurrent");
+                if (url.getPath().equals("/slow")) Thread.sleep(15000);
+            } catch (InterruptedException cancelled) {
+                interrupted.set(true);
+                throw new IOException(cancelled);
+            }
+            return new FakeConnection(url, 200, png(32, 32));
+        });
+        assertEquals("timeout", pair.large().status());
+        assertEquals("loaded", pair.small().status());
+        assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                < NotificationImage.TIMEOUT_MS + 2000);
+        for (int i = 0; !interrupted.get() && i < 100; i++) Thread.sleep(10);
+        assertTrue(interrupted.get());
+    }
+
+    @Test public void identicalImageUrlsAreFetchedExactlyOnce() throws Exception {
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var pair = NotificationImage.pair("https://images.example/same", "https://images.example/same", url -> {
+            requests.incrementAndGet();
+            return new FakeConnection(url, 200, png(32, 32));
+        });
+        assertEquals(1, requests.get());
+        assertEquals("loaded", pair.large().status());
+        assertSame(pair.large(), pair.small());
+    }
+
     @Test public void privateAddressesCannotBeFetched() {
         for (String address : new String[]{"127.0.0.1", "10.0.0.1", "169.254.169.254", "[::1]", "[fd00::1]"})
             assertEquals("unavailable", NotificationImage.load("https://" + address + "/avatar").status());
