@@ -1,4 +1,7 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
+};
 
 use jni::{
     objects::{JClass, JObject, JString, JValue},
@@ -88,9 +91,10 @@ static ORIG_NATIVE_GET_BOOLEAN: OnceLock<NativeGetBooleanFn> = OnceLock::new();
 static SPOOFED_SYS_PROPS: OnceLock<&'static [(&'static str, &'static str)]> = OnceLock::new();
 static OBSERVED_KEYS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static HANDLES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+static OBSERVE_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn observe_key(key: &str) {
-    if !crate::config::observe_enabled() {
+    if !OBSERVE_ENABLED.load(Ordering::Relaxed) {
         return;
     }
     let keys = OBSERVED_KEYS.get_or_init(|| Mutex::new(Vec::new()));
@@ -267,9 +271,11 @@ pub fn hook_system_properties(
     api: &mut ZygiskApi<'_, V4>,
     env: EnvUnowned<'_>,
     props: &'static [(&'static str, &'static str)],
+    observe: bool,
 ) {
     debug!("hook android.os.SystemProperties native getters");
 
+    OBSERVE_ENABLED.store(observe, Ordering::Relaxed);
     let _ = SPOOFED_SYS_PROPS.set(props);
 
     let class_name: &JNIStr = unsafe { JNIStr::from_ptr(c"android/os/SystemProperties".as_ptr()) };
