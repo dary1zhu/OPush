@@ -78,5 +78,6 @@
 - [Material Components for Android](https://github.com/material-components/material-components-android) 
 - [MiPushFramework](https://github.com/MiPushFramework/MiPushFramework)
 - [magisk317/MiPushFramework](https://github.com/magisk317/MiPushFramework) 
+- [Mangi-11](https://github.com/Mangi-11)
 - [wzn556/NotifyMe](https://github.com/wzn556/NotifyMe-Tutorials/wiki) 
 - [toorux](https://github.com/toorux?tab=repositories) 绘制了应用图标。

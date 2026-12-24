@@ -498,12 +498,13 @@ final class ReleaseSettings {
         content.addView(brand, ui.matchWrap());
         var summary = ui.card();
         summary.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(4));
-        summary.addView(ui.settingRow("版本", null, ui.settingTitle(BuildConfig.VERSION_NAME), false));
+        summary.addView(ui.settingRow("版本", null,
+                ui.text(BuildConfig.VERSION_NAME, 15, ui.MUTED, ui.regular), false));
         summary.addView(ui.gap(14));
         summary.addView(ui.divider());
         summary.addView(ui.gap(14));
         summary.addView(ui.settingRow("兼容 SDK 版本", null,
-                ui.settingTitle(BuildConfig.MCS_VERSION_NAME + " · " + BuildConfig.MCS_VERSION_CODE), false));
+                ui.text(BuildConfig.MCS_VERSION_NAME + " · " + BuildConfig.MCS_VERSION_CODE, 15, ui.MUTED, ui.regular), false));
         summary.addView(ui.gap(14));
         String project = "walkonbothsides/OPush";
         addGithubLink(summary, "项目主页", project, project);
@@ -512,6 +513,7 @@ final class ReleaseSettings {
         var credits = settingsGroup(content, "致谢");
         addGithubLink(credits, "NihilityT/MiPushFramework", null, "NihilityT/MiPushFramework");
         addGithubLink(credits, "magisk317/MiPushFramework", null, "magisk317/MiPushFramework");
+        addGithubLink(credits, "Mangi-11", null, "Mangi-11");
         addGithubLink(credits, "HMSPush", null, "fei-ke/HMSPush");
         addGithubLink(credits, "Android Notification Icon Project (ANIP)", "Android 通知图标适配计划",
                 "BetterAndroid/android-notification-icon-project");

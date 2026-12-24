@@ -70,12 +70,18 @@ public class ReleaseSettingsLayoutTest {
             assertEquals(android.view.Gravity.CENTER,
                     ((TextView) text(root, "OPush")).getGravity() & android.view.Gravity.CENTER);
             assertNotNull(text(root, BuildConfig.VERSION_NAME));
+            var versionLabel = (TextView) text(root, "版本");
+            var versionValue = (TextView) text(root, BuildConfig.VERSION_NAME);
+            assertNotEquals(versionLabel.getCurrentTextColor(), versionValue.getCurrentTextColor());
+            assertTrue(versionValue.getTextSize() < versionLabel.getTextSize());
+            assertFalse(versionValue.getTypeface() != null && versionValue.getTypeface().isBold());
             assertNotNull(text(root, "致谢"));
             assertNotNull(text(root, "Android 通知图标适配计划"));
             assertNotNull(text(root, "应用图标设计规划"));
             assertGithubLink(activity, root, "项目主页", "walkonbothsides/OPush");
             assertGithubLink(activity, root, "NihilityT/MiPushFramework", "NihilityT/MiPushFramework");
             assertGithubLink(activity, root, "magisk317/MiPushFramework", "magisk317/MiPushFramework");
+            assertGithubLink(activity, root, "Mangi-11", "Mangi-11");
             assertGithubLink(activity, root, "HMSPush", "fei-ke/HMSPush");
             assertGithubLink(activity, root, "Android Notification Icon Project (ANIP)",
                     "BetterAndroid/android-notification-icon-project");
