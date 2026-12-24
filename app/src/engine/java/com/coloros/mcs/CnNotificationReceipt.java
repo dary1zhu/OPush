@@ -277,12 +277,12 @@ final class CnNotificationReceipt {
                                             new NotificationClickContext(push.sequence, push.messageId));
                                 } catch (ProtocolException failure) {
                                     String reason = failure.getMessage();
-                                    if (!"NOTIFICATIONS_DISABLED".equals(reason)
+                                    if (!(failure instanceof NotificationPublisher.Disabled)
                                             && !"NOTIFICATION_PERMISSION_REQUIRED".equals(reason)
                                             && !"NOTIFICATION_TARGET_MISSING".equals(reason)
                                             && !"NOTIFICATION_SLOT_PUBLISHER_UNAVAILABLE".equals(reason)) throw failure;
                                     allowed = false;
-                                    ServiceEventLog.recordNotificationSuppressed(context, app, push.sequence, reason);
+                                    ServiceEventLog.recordNotificationSuppressed(context, app, push.sequence, failure);
                                 }
                             }
                         } else {

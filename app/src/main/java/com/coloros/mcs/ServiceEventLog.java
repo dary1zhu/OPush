@@ -113,9 +113,28 @@ final class ServiceEventLog {
         } catch (RuntimeException unavailable) { logStorageFailure(unavailable); }
     }
 
-    static synchronized void recordNotificationSuppressed(Context context, String app, int sequence, String reason) {
-        recordEvent(context, "NOTIFICATION_SUPPRESSED",
-                diagnosticDetail(app, "NOTIFICATION_POST", reason, "none") + "  seq=" + sequence, false);
+    static synchronized void recordNotificationSuppressed(Context context, String app, int sequence,
+            java.net.ProtocolException failure) {
+        String reason = failure.getMessage();
+        String event = "NOTIFICATION_SUPPRESSED";
+        String stage = "NOTIFICATION_POST";
+        String detail = "  seq=" + sequence;
+        if (failure instanceof NotificationPublisher.Disabled disabled) {
+            stage = disabled.route;
+            if (disabled.channel) {
+                event = "NOTIFICATION_CHANNEL_DISABLED";
+                detail += "  importance=0";
+            } else {
+                event = "LOCAL".equals(stage) ? "PROVIDER_NOTIFICATIONS_DISABLED" : "TARGET_NOTIFICATIONS_DISABLED";
+                detail += "  notificationsEnabled=false";
+            }
+        } else if ("NOTIFICATION_PERMISSION_REQUIRED".equals(reason)) {
+            event = "PROVIDER_NOTIFICATIONS_DISABLED";
+            stage = "LOCAL";
+        }
+        try {
+            recordEvent(context, event, diagnosticDetail(app, stage, reason, "none") + detail, false);
+        } catch (RuntimeException unavailable) { logStorageFailure(unavailable); }
     }
 
     static synchronized void recordPushSkipped(Context context, int sequence, String type, String reason) {
@@ -244,6 +263,9 @@ final class ServiceEventLog {
             case "PUSH_TARGET_UNAVAILABLE" -> "推送目标应用不可用，已跳过该消息";
             case "PUSH_REVOKE_RECEIVED" -> "收到推送撤销消息";
             case "NOTIFICATION_SUPPRESSED" -> "通知无法展示，已跳过";
+            case "TARGET_NOTIFICATIONS_DISABLED" -> "目标应用通知已关闭，已跳过本条通知";
+            case "PROVIDER_NOTIFICATIONS_DISABLED" -> "OPush 通知已关闭，已跳过本条通知";
+            case "NOTIFICATION_CHANNEL_DISABLED" -> "通知频道已关闭，已跳过本条通知";
             case "PUSH_MESSAGE_REJECTED" -> "推送消息校验失败，已停止会话";
             case "PUSH_MESSAGE_SKIPPED" -> "推送消息类型当前未处理，已确认并跳过";
             case "PUSH_ENVELOPE_SKIPPED" -> "推送信封变体当前未处理，已确认并继续";

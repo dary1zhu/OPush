@@ -20,6 +20,17 @@ public final class NotificationPublisher {
     static final String DIAGNOSTIC_STATE = "notification_publish_diagnostic";
     private NotificationPublisher() {}
 
+    static final class Disabled extends ProtocolException {
+        final String route;
+        final boolean channel;
+
+        Disabled(String route, boolean channel) {
+            super(channel ? "NOTIFICATION_CHANNEL_DISABLED" : "NOTIFICATIONS_DISABLED");
+            this.route = route;
+            this.channel = channel;
+        }
+    }
+
     public static String defaultPushChannel(String app) {
         return SdkRegistrationResearch.CLIENT.equals(app) ? PUSH_CHANNEL_PREFIX
                 : PUSH_CHANNEL_PREFIX + "_" + app.replace('.', '_');
@@ -111,6 +122,9 @@ public final class NotificationPublisher {
             throw new ProtocolException("NOTIFICATION_TARGET_MISSING");
         }
         if (Build.VERSION.SDK_INT >= 29 && !targetPackage.equals(context.getPackageName())) {
+            if (Build.VERSION.SDK_INT >= 33 && context.getPackageManager().checkPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS, targetPackage) != PackageManager.PERMISSION_GRANTED)
+                throw disabled(context, previous, "TARGET", false);
             String stage = "DELEGATE_QUERY";
             boolean delegateQuery = false, targetChannelExists = false, notifyStarted = false;
             try {
@@ -125,12 +139,12 @@ public final class NotificationPublisher {
                     targetChannelExists = channel != null;
                     if (channel != null) {
                         stage = "DELEGATE_BUILD";
-                        requireEnabled(channel);
+                        requireEnabled(context, previous, channel, "DELEGATE");
                         var notification = build.apply(targetContext, channel.getId());
                         if (previous != null && "local".equals(previous.mode())) {
                             stage = "LOCAL_MOVE";
                             var priorChannel = manager.getNotificationChannel(localChannelId == null ? channelId : localChannelId);
-                            if (priorChannel != null) requireEnabled(priorChannel);
+                            if (priorChannel != null) requireEnabled(context, previous, priorChannel, "LOCAL");
                             manager.cancel(tag, id);
                         }
                         stage = "DELEGATE_NOTIFY";
@@ -149,7 +163,7 @@ public final class NotificationPublisher {
             }
             int enhanced = previous == null || "lsposed".equals(previous.mode()) ? publishEnhanced(context, targetPackage, channelId, channelName.toString(),
                     tag, id, build.apply(targetContext, channelId)) : 0;
-            if (enhanced < 0) throw new ProtocolException("NOTIFICATIONS_DISABLED");
+            if (enhanced < 0) throw disabled(context, previous, "ENHANCED", enhanced == -2);
             if (enhanced > 0) {
                 var diagnostic = context.getSharedPreferences(DIAGNOSTIC_STATE, Context.MODE_PRIVATE);
                 String enhancedStage = "delegate_rejected".equals(diagnostic.getString("notify_result", ""))
@@ -165,7 +179,7 @@ public final class NotificationPublisher {
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
                 android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             throw new ProtocolException("NOTIFICATION_PERMISSION_REQUIRED");
-        if (!manager.areNotificationsEnabled()) throw new ProtocolException("NOTIFICATIONS_DISABLED");
+        if (!manager.areNotificationsEnabled()) throw disabled(context, previous, "LOCAL", false);
         String localId = localChannelId == null ? channelId : localChannelId;
         NotificationChannel local = manager.getNotificationChannel(localId);
         if (local == null) {
@@ -180,7 +194,7 @@ public final class NotificationPublisher {
             local.setGroup(PUSH_CHANNEL_GROUP_ID);
         }
         manager.createNotificationChannel(local);
-        requireEnabled(manager.getNotificationChannel(localId));
+        requireEnabled(context, previous, manager.getNotificationChannel(localId), "LOCAL");
         manager.notify(tag, id, build.apply(context, localId));
         recordDiagnostic(context, "LOCAL_NOTIFY", false, previous, false, false, "local", (Throwable) null);
         return new Result(context.getPackageName(), "local");
@@ -237,12 +251,20 @@ public final class NotificationPublisher {
         return only;
     }
 
-    private static void requireEnabled(NotificationChannel channel) throws ProtocolException {
-        if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE)
-            throw new ProtocolException("NOTIFICATIONS_DISABLED");
+    private static Disabled disabled(Context context, Result previous, String route, boolean channel) {
+        recordDiagnostic(context, route, "DELEGATE".equals(route), previous,
+                channel && !"LOCAL".equals(route), false, channel ? "channel_disabled" : "app_disabled", "none");
+        return new Disabled(route, channel);
     }
 
-    /** 0 = unavailable, 1 = target post accepted, -1 = target notifications disabled. */
+    private static void requireEnabled(Context context, Result previous, NotificationChannel channel,
+            String route) throws ProtocolException {
+        if (channel == null) throw new ProtocolException("NOTIFICATION_SLOT_PUBLISHER_UNAVAILABLE");
+        if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE)
+            throw disabled(context, previous, route, true);
+    }
+
+    /** 0 = unavailable, 1 = accepted, -1 = app disabled, -2 = channel disabled. */
     public static int publishEnhanced(Context context, String targetPackage, String channelId,
             String channelName, String tag, int id, Notification notification) {
         return 0;

@@ -49,9 +49,16 @@ public final class ReleaseServiceController {
     @android.annotation.SuppressLint("ApplySharedPref")
     static void resetMessageQueue(Context context) {
         var session = context.getSharedPreferences(CnSessionService.STATE, Context.MODE_PRIVATE);
-        int next = session.getBoolean("message_blocked", false)
-                ? session.getInt("message_blocked_cursor", -1) + 1 : -1;
-        int applied = CnNotificationReceipt.resetQueue(context, next);
+        int applied;
+        if (session.getBoolean("message_blocked", false)) {
+            applied = context.getSharedPreferences(CnNotificationReceipt.STATE, Context.MODE_PRIVATE)
+                    .getInt("cursor", -1);
+            CnNotificationReceipt.requestSkip(context, session.getInt("message_failure_sequence", -1),
+                    session.getString("message_failure_fingerprint", ""),
+                    session.getString("message_failure_reason", ""));
+        } else {
+            applied = CnNotificationReceipt.resetQueue(context, -1);
+        }
         CnSessionService.clearMessageFailure(context);
         ServiceEventLog.recordQueueReset(context, applied);
         restart(context);

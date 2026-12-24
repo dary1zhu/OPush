@@ -150,7 +150,7 @@ public final class NotificationIdentityHook implements IXposedHookLoadPackage {
         Object service = XposedHelpers.callStaticMethod(NotificationManager.class, "getService");
         if (!(Boolean) XposedHelpers.callMethod(service, "areNotificationsEnabledForPackage", target, uid)) return -1;
         NotificationChannel channel = targetChannel(service, target, uid, channelId);
-        if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return -1;
+        if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return -2;
         String managedName = PushNotificationClassification.managedName(channelId);
         boolean rename = channel != null && managedName != null && !managedName.contentEquals(channel.getName());
         if (channel == null || rename) {
@@ -161,7 +161,7 @@ public final class NotificationIdentityHook implements IXposedHookLoadPackage {
             XposedHelpers.callMethod(service, "createNotificationChannelsForPackage", target, uid, channels);
             channel = targetChannel(service, target, uid, channelId);
             if (channel == null) return 0;
-            if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return -1;
+            if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return -2;
         }
         context.getSystemService(NotificationManager.class).notifyAsPackage(target, (String) args[4],
                 (Integer) args[5], (Notification) args[6]);

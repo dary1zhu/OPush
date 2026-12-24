@@ -59,6 +59,21 @@ public class CnNotificationReceiptTest {
         assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
     }
 
+    @Test public void disabledChannelOnlySuppressesOneMessage() throws Exception {
+        Context context = readyContext();
+        enhancedResult = -2;
+        byte[] message = push(70, "1", SdkRegistrationResearch.CLIENT);
+        var receipt = CnNotificationReceipt.receivePlaintext(context, message, -1);
+        assertFalse(receipt.posted);
+        assertEquals(70, receipt.cursor);
+        assertTrue(ServiceEventLog.read(context).contains("通知频道已关闭"));
+        assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
+        enhancedResult = 1;
+        assertTrue(CnNotificationReceipt.receivePlaintext(context, message, -1).duplicate);
+        assertTrue(CnNotificationReceipt.receivePlaintext(context,
+                push(71, "1", SdkRegistrationResearch.CLIENT), -1).posted);
+    }
+
     @Implements(value = NotificationPublisher.class, isInAndroidSdk = false)
     public static class Enhancement {
         @Implementation protected static int publishEnhanced(Context context, String target, String channel,
@@ -67,15 +82,17 @@ public class CnNotificationReceiptTest {
         }
     }
     @Test @Config(sdk = 35)
-    public void deniedRuntimePermissionSuppressesDisplayAndAdvancesCursor() throws Exception {
+    public void deniedTargetPermissionSuppressesDisplayAndAdvancesCursor() throws Exception {
         Context context = readyContext();
         Shadows.shadowOf(RuntimeEnvironment.getApplication())
-                .denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+                .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        enhancedResult = 1;
         ProtocolException failure = assertThrows(ProtocolException.class,
                 () -> CnNotificationReceipt.post(context, "synthetic", "synthetic"));
-        assertEquals("NOTIFICATION_PERMISSION_REQUIRED", failure.getMessage());
+        assertEquals("NOTIFICATIONS_DISABLED", failure.getMessage());
         var receipt = CnNotificationReceipt.receivePlaintext(context, push(10, "1", SdkRegistrationResearch.CLIENT), -1);
         assertFalse(receipt.posted);
+        assertTrue(ServiceEventLog.read(context).contains("目标应用通知已关闭"));
         assertEquals(10, receipt.cursor);
         assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
     }

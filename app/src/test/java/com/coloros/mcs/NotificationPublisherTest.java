@@ -46,6 +46,8 @@ public class NotificationPublisherTest {
         target.applicationInfo.packageName = TARGET;
         target.applicationInfo.uid = 12345;
         target.applicationInfo.targetSdkVersion = 32;
+        target.requestedPermissions = new String[]{android.Manifest.permission.POST_NOTIFICATIONS};
+        target.requestedPermissionsFlags = new int[]{PackageInfo.REQUESTED_PERMISSION_GRANTED};
         Shadows.shadowOf(context.getPackageManager()).installPackage(target);
     }
 
@@ -130,7 +132,7 @@ public class NotificationPublisherTest {
     @Test public void disabledTargetChannelCannotBeBypassedThroughLocalFallback() {
         delegated = true; enhanced = 1;
         targetChannels.add(new NotificationChannel(CHANNEL, "Synthetic", NotificationManager.IMPORTANCE_NONE));
-        assertEquals("NOTIFICATIONS_DISABLED", assertThrows(ProtocolException.class, this::post).getMessage());
+        assertEquals("NOTIFICATION_CHANNEL_DISABLED", assertThrows(ProtocolException.class, this::post).getMessage());
         assertEquals(0, enhancedCalls);
         assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
     }
@@ -138,6 +140,19 @@ public class NotificationPublisherTest {
     @Test public void enhancementRespectsDisabledTarget() {
         enhanced = -1;
         assertThrows(ProtocolException.class, this::post);
+        assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
+    }
+
+    @Test @Config(sdk = 35) public void deniedTargetStopsAllRoutes() throws Exception {
+        var target = context.getPackageManager().getPackageInfo(TARGET, android.content.pm.PackageManager.GET_PERMISSIONS);
+        target.requestedPermissionsFlags = new int[]{0};
+        Shadows.shadowOf(context.getPackageManager()).installPackage(target);
+        delegated = true;
+        enhanced = 1;
+        targetChannels.add(channel(CHANNEL));
+        assertEquals("NOTIFICATIONS_DISABLED", assertThrows(ProtocolException.class, this::post).getMessage());
+        assertEquals(0, delegatedCalls);
+        assertEquals(0, enhancedCalls);
         assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
     }
 

@@ -17,7 +17,6 @@
   <a href="#系统支持说明">系统支持</a> ·
   <a href="#开始使用">开始使用</a> ·
   <a href="#故障排查">故障排查</a> ·
-  <a href="#从源码构建">从源码构建</a> ·
   <a href="#致谢">致谢</a>
 </p>
 
@@ -70,27 +69,6 @@
 
 > 若规则支持通配符，也可直接放行 `*.heytapmobi.com` 与 `*.heytapmobile.com` 中的 push / httpdns 相关子域。
 
-## 从源码构建
-
-构建需要 JDK 17、Android SDK 37、Build Tools 36.1.0 和 NDK 27.3.13750724。
-
-先确认有权访问私有子模块 [OPush-Vendor](https://github.com/walkonbothsides/OPush-Vendor)，再克隆项目及其子模块。
-
-```sh
-git clone --recurse-submodules https://github.com/walkonbothsides/OPush.git
-cd OPush
-```
-
-已有本地仓库时，可在项目根目录运行 `git submodule update --init --recursive` 补齐子模块。
-
-按 OPush-Vendor 的说明准备两份运行文件，将下方的 `/path/to/runtime` 替换为存放这两个文件的目录。
-
-```sh
-./gradlew :app:assembleRelease -PopushRuntimeDir=/path/to/runtime
-bash sign-release.sh "$ANDROID_HOME/build-tools/36.1.0/lib/apksigner.jar"
-```
-
-签名脚本从 `ANDROID_CERTS_DIR`（默认 `~/.android-certs`）读取 `releasekey.pk8` 和 `releasekey.x509.pem`。通过包名、版本和发布证书校验后，安装包及 SHA-256 校验文件位于 `app/build/outputs/signed/`。
 
 ## 致谢
 
