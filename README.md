@@ -4,7 +4,7 @@
 
 <h1 align="center">OPush</h1>
 
-<p align="center">为非 ColorOS 系统接入 OPPO / HeyTap 推送，让接入 O欢太推送的应用接收推送。</p>
+<p align="center">为非 ColorOS 系统接入 OPPO / HeyTap 推送，让接入欢太推送的应用接收推送。</p>
 
 <p align="center">
   <a href="https://github.com/walkonbothsides/OPush/releases/latest"><img src="https://img.shields.io/github/v/release/walkonbothsides/OPush?label=Release&amp;color=4285f4" alt="最新版本"></a>
