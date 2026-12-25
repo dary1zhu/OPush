@@ -1,7 +1,7 @@
 id=opush_zygisk
 opushProfiles=oplus,find_n6
 name=OPush 伪装模块
-version=v1.0.14
-versionCode=10014
+version=v1.0.15
+versionCode=10015
 author=walkonbothsides
 description=OPlus/OPPO property compatibility mask

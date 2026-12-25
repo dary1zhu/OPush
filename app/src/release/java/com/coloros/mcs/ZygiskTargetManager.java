@@ -180,6 +180,17 @@ final class ZygiskTargetManager {
         return out.toString();
     }
 
+    /** Mark a user-initiated rules write so future legacy migrations preserve it. */
+    static String withExplicitRules(String config) {
+        String unchanged = config.replaceAll("(?im)^\\h*rules_explicit\\h*=[^\\r\\n]*(?:\\R|$)", "");
+        return unchanged + (unchanged.isEmpty() || unchanged.endsWith("\n") ? "" : "\n")
+                + "rules_explicit=true\n";
+    }
+
+    private static boolean hasExplicitRules(String config) {
+        return config.lines().anyMatch(line -> line.trim().equals("rules_explicit=true"));
+    }
+
     private static Set<String> packages(String raw) {
         if (raw.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES)
             throw new IllegalArgumentException("目标列表过长");
@@ -224,12 +235,13 @@ final class ZygiskTargetManager {
 
     static synchronized Status setPackageEnabled(String pkg, boolean enabled, RootRunner runner) throws Exception {
         String original = readRootConfig(runner, true);
-        String updated = changePackageRule(original, pkg, enabled);
+        String updated = withExplicitRules(changePackageRule(original, pkg, enabled));
         if (!updated.equals(original)) writeRootConfig(runner, updated);
-        Status result = parseStatus(readRootConfig(runner, false), pkg);
+        String persisted = readRootConfig(runner, false);
+        Status result = parseStatus(persisted, pkg);
         if (!result.available())
             throw new Failure("RULE_CHECK_FAILED", result.detail());
-        if (result.selected() != enabled)
+        if (result.selected() != enabled || !hasExplicitRules(persisted))
             throw new Failure("RULE_NOT_PERSISTED", "规则写入后未生效");
         return result;
     }
@@ -317,8 +329,9 @@ final class ZygiskTargetManager {
         RootRunner runner = compatibleModule(root);
         try {
             String config = readCompatibleConfig(runner, true);
-            writeRootConfig(runner, replaceAllowedList(config, normalized));
-            if (!list(readCompatibleConfig(runner, false)).equals(normalized))
+            writeRootConfig(runner, withExplicitRules(replaceAllowedList(config, normalized)));
+            String persisted = readCompatibleConfig(runner, false);
+            if (!list(persisted).equals(normalized) || !hasExplicitRules(persisted))
                 throw new Failure("CONFIG_NOT_PERSISTED", "目标列表写入后未生效");
             context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("value", normalized).apply();
             remember(context, "TARGETS_SAVED", "目标列表已写入 Zygisk 模块");
@@ -338,8 +351,9 @@ final class ZygiskTargetManager {
         if (!normalized.isEmpty()) normalized += "\n";
         boolean written = false;
         try {
-            writeRootConfig(runner, replaceAllowedList(readRootConfig(runner, true), normalized));
-            if (!list(readRootConfig(runner, false)).equals(normalized))
+            writeRootConfig(runner, withExplicitRules(replaceAllowedList(readRootConfig(runner, true), normalized)));
+            String persisted = readRootConfig(runner, false);
+            if (!list(persisted).equals(normalized) || !hasExplicitRules(persisted))
                 throw new Failure("CONFIG_NOT_PERSISTED", "目标列表写入后未生效");
             written = true;
             remember(context, "TARGETS_SAVED", "目标列表已写入 Zygisk 模块");

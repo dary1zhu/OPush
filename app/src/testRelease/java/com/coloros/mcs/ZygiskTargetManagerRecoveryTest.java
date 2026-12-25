@@ -33,6 +33,7 @@ public class ZygiskTargetManagerRecoveryTest {
         assertTrue(ZygiskTargetManager.write(context, "com.example.client", root));
         assertTrue(root.config.contains("profile=oplus"));
         assertTrue(root.config.contains("com.example.client"));
+        assertTrue(root.config.contains("rules_explicit=true\n"));
         assertEquals("TARGETS_SAVED", ZygiskTargetManager.lastResult(context).code());
     }
 
@@ -70,6 +71,7 @@ public class ZygiskTargetManagerRecoveryTest {
         assertEquals("com.example.client\n", ZygiskTargetManager.readInstalledTargets(context, module));
         ZygiskTargetManager.writeInstalledTargets(context, "com.example.other", module);
         assertTrue(module.config.contains("com.example.other\n"));
+        assertTrue(module.config.contains("rules_explicit=true\n"));
         assertTrue(module.config.contains("-com.example.denied\n"));
         assertTrue(module.config.contains("com.example.client|com.example.client:remote\n"));
         String kept = context.getSharedPreferences("zygisk_targets", 0).getString("value", "");
@@ -103,6 +105,7 @@ public class ZygiskTargetManagerRecoveryTest {
             }
             config = "# OPlus Region Zygisk\nprofile=oplus\nobserve=false\nspoof=on\n"
                     + "com.example.client\n";
+            if (script.contains("rules_explicit=true")) config += "rules_explicit=true\n";
             return "";
         }
     }
